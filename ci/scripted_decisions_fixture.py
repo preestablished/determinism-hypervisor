@@ -1,10 +1,7 @@
-#!/usr/bin/env python3
-"""Validate the pinned fixture manifest and both booted artifact digests."""
+"""Shared fixture validation library; check-scripted-decisions-fixture.py is the CLI."""
 import hashlib
 import json
-from pathlib import Path
 import re
-import sys
 
 
 def require(condition, message):
@@ -25,6 +22,7 @@ def validate(directory, revision):
     manifest = directory / 'fixture.json'
     require(not manifest.is_symlink() and manifest.is_file(), 'manifest must be an ordinary file')
     data = json.loads(manifest.read_text(), object_pairs_hook=unique)
+    require(isinstance(data, dict), 'manifest must be a JSON object')
     require(set(data) == {'schema_version', 'layout_version', 'n', 'sdk_revision', 'artifacts'}, 'invalid scripted fixture metadata')
     for key, value in {'schema_version': 1, 'layout_version': 1, 'n': 8}.items():
         require(type(data[key]) is int and data[key] == value, 'invalid ' + key)
@@ -32,6 +30,7 @@ def validate(directory, revision):
     require(isinstance(data['artifacts'], list) and len(data['artifacts']) == 2, 'invalid scripted fixture metadata')
     names = set()
     for artifact in data['artifacts']:
+        require(isinstance(artifact, dict), 'artifact must be a JSON object')
         require(set(artifact) == {'filename', 'sha256'}, 'invalid scripted fixture metadata')
         name, digest = artifact['filename'], artifact['sha256']
         require(name in ('bzImage', 'initramfs.cpio') and name not in names, 'invalid artifact name')

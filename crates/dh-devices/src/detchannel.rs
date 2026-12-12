@@ -669,13 +669,9 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
     /// The caller must check log health before committing its cursor or IO.
     pub fn pio_in_checked<E>(
         &mut self,
-        port: u16,
         ctx: &mut DevCtx,
         validate: impl FnOnce(&mut P, u32) -> Result<(), E>,
     ) -> Result<u32, CheckedPioError<E>> {
-        if port != PORT_INJECT {
-            return Err(CheckedPioError::InvalidAnswerTrace);
-        }
         let mut sink = RecordingSink::default();
         let value = self.inject_answer(&mut sink);
         if !valid_answer_trace(&sink.ops, value) {
@@ -726,8 +722,9 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
     }
 
     /// Answer `IN 0xD384` for the latched iseq. The responder logs the
-    /// PIO_ANSWER through the sink (guest-sdk inject.rs owns the unmatched
-    /// → Proceed-plus-metric rule).
+    /// PIO_ANSWER through the selected sink: CtxSink logs legacy reads;
+    /// RecordingSink stages checked reads for validation and one later append.
+    /// guest-sdk inject.rs owns the unmatched → Proceed-plus-metric rule.
     fn inject_answer(&mut self, sink: &mut dyn ChannelWriteSink) -> u32 {
         let Some(iseq) = self.inject_iseq.take() else {
             // No OUT latched an iseq this boot — answer Proceed and log it
@@ -847,9 +844,9 @@ impl ChannelWriteSink for CtxSink<'_, '_> {
     }
 
     fn pio_answer(&mut self, port: u16, value: u32) {
-        // Sole PIO_ANSWER emitter for the INJECT path (the responder calls
-        // here); IDENT/INIT/RAZ answers log via `DevCtx::log_pio_answer`
-        // directly in `pio_in`. Exactly one record per IN, never doubled.
+        // Legacy INJECT reads log here. Checked INJECT reads use RecordingSink
+        // and append once in pio_in_checked after trace/plan validation.
+        // IDENT/INIT/RAZ answers log directly in pio_in.
         self.ctx.log_pio_answer(port, value);
     }
 }
@@ -1480,7 +1477,10 @@ mod tests {
             let (mut host, mut l) = checked_host(value);
             let before = l.record_count();
             let answer = with_ctx(&mut l, 3, |ctx| {
-                host.pio_in_checked(PORT_INJECT, ctx, check_called)
+                host.pio_in_checked(ctx, |plan, candidate| {
+                    assert_eq!(candidate, value);
+                    check_called(plan, candidate)
+                })
             });
             assert_eq!(answer, Ok(value));
             assert_eq!(l.record_count(), before + 1);
@@ -1515,26 +1515,28 @@ mod tests {
         let (mut host, mut l) = checked_host(64);
         let before = l.record_count();
         let answer = with_ctx(&mut l, 3, |ctx| {
-            host.pio_in_checked(PORT_INJECT, ctx, |_, _| Err("rejected"))
+            host.pio_in_checked(ctx, |_, _| Err("rejected"))
         });
         assert_eq!(answer, Err(CheckedPioError::Plan("rejected")));
         assert_eq!(l.record_count(), before);
         assert!(host.inject_iseq.is_none());
         assert!(host.pending_injects.is_empty());
+        assert_eq!(host.with_inject_plan_mut(|p| p.calls), 1);
+        // Count calls made by this second, now-unmatched IN independently.
         host.with_inject_plan_mut(|p| p.calls = 0);
         assert_eq!(
-            with_ctx(&mut l, 4, |ctx| host.pio_in_checked(
-                PORT_INJECT,
-                ctx,
-                check_called
-            )),
+            with_ctx(&mut l, 4, |ctx| host.pio_in_checked(ctx, check_called)),
             Err(CheckedPioError::Plan("missing decide"))
         );
         assert_eq!(l.record_count(), before);
+        assert_eq!(host.with_inject_plan_mut(|p| p.calls), 0);
     }
     #[test]
     fn checked_inject_fallback_is_rejected() {
-        for mode in 0..3 {
+        for (mode, scenario) in ["unattached", "unattached_latched", "unmatched_iseq"]
+            .into_iter()
+            .enumerate()
+        {
             let mut l = log();
             let mut host = DetChannelHost::new(channel_page(), CheckedPlan::default());
             if mode == 2 {
@@ -1548,14 +1550,12 @@ mod tests {
             }
             let before = l.record_count();
             assert_eq!(
-                with_ctx(&mut l, 3, |ctx| host.pio_in_checked(
-                    PORT_INJECT,
-                    ctx,
-                    check_called
-                )),
-                Err(CheckedPioError::Plan("missing decide"))
+                with_ctx(&mut l, 3, |ctx| host.pio_in_checked(ctx, check_called)),
+                Err(CheckedPioError::Plan("missing decide")),
+                "{scenario}"
             );
-            assert_eq!(l.record_count(), before);
+            assert_eq!(l.record_count(), before, "{scenario}");
+            assert_eq!(host.with_inject_plan_mut(|p| p.calls), 0, "{scenario}");
         }
     }
     #[test]
@@ -1574,11 +1574,7 @@ mod tests {
         restored.with_inject_plan_mut(|p| p.value = 320);
         let mut l = log();
         assert_eq!(
-            with_ctx(&mut l, 3, |ctx| restored.pio_in_checked(
-                PORT_INJECT,
-                ctx,
-                check_called
-            )),
+            with_ctx(&mut l, 3, |ctx| restored.pio_in_checked(ctx, check_called)),
             Ok(320)
         );
         assert_eq!(l.record_count(), 1);
@@ -1614,18 +1610,6 @@ mod tests {
             }],
             64
         ));
-        let (mut host, mut l) = checked_host(64);
-        let before = l.record_count();
-        assert_eq!(
-            with_ctx(&mut l, 3, |ctx| host.pio_in_checked(
-                PORT_IDENT,
-                ctx,
-                check_called
-            )),
-            Err(CheckedPioError::InvalidAnswerTrace)
-        );
-        assert_eq!(host.inject_iseq, Some(7));
-        assert_eq!(l.record_count(), before);
     }
 
     #[test]

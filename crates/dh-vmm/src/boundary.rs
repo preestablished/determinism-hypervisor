@@ -138,28 +138,28 @@ fn dispatch_one_exit(
                 }
             };
             let valid_shape = dh_devices::detchannel::is_single_inject_transfer(io.size, io.count);
-            let icount = if target.is_some() || !valid_shape {
-                Some(counter.read().map_err(BoundaryError::Counter)?)
-            } else {
-                None
-            };
-            if let Some(target) = target {
-                let counted = icount.expect("targeted IO counter read");
-                if counted > target {
-                    return Err(BoundaryError::Overshoot { target, counted });
+            if target.is_some() || !valid_shape {
+                let icount = counter.read().map_err(BoundaryError::Counter)?;
+                if let Some(target) = target {
+                    if icount > target {
+                        return Err(BoundaryError::Overshoot {
+                            target,
+                            counted: icount,
+                        });
+                    }
                 }
-                if counted == target {
+                if !valid_shape {
+                    return Err(BoundaryError::InjectIoShape {
+                        icount,
+                        size: io.size,
+                        count: io.count,
+                    });
+                }
+                if target == Some(icount) {
                     return Err(BoundaryError::Exit(
                         "INJECT read is incomplete at the landing target".into(),
                     ));
                 }
-            }
-            if !valid_shape {
-                return Err(BoundaryError::InjectIoShape {
-                    icount: icount.expect("invalid IO counter read"),
-                    size: io.size,
-                    count: io.count,
-                });
             }
             if io.data_offset < std::mem::size_of::<kvm_bindings::kvm_run>() as u64 {
                 return Err(BoundaryError::Kvm("KVM IO data overlaps its header".into()));
@@ -260,7 +260,11 @@ pub fn land_at(
                 record_single_step_entry();
                 match dispatch_one_exit(&mut guard, counter, Some(target), on_exit)? {
                     ServicedExit::Debug(_) | ServicedExit::Device => {
-                        // Re-arm after Debug and emulated device exits (R10).
+                        // Measured on kernel 6.8: emulator-completion Debug
+                        // consumes guest_debug arming; MMIO writes can clear TF
+                        // without delivering Debug. Both otherwise free-run past
+                        // the target. Re-assert after every Debug/device exit;
+                        // it is idempotent when hardware retained the trap (R10).
                         set_singlestep(&mut guard, true)?;
                     }
                     ServicedExit::Interrupted => {}
@@ -277,15 +281,10 @@ pub fn land_at(
     result
 }
 
-/// CROSS-REFERENCE (iteration 83, bead 4a3): land_at's stepping loop
-/// re-arms guest_debug on every Debug exit because the EMULATOR's
-/// completion-path Debug delivery consumes the arming. This helper has
-/// a different structure — it returns at the FIRST Debug, so a consumed
-/// arming cannot free-run within one call, and callers re-arm per
-/// entry. Do not blindly mirror the land_at re-arm here; the open
-/// question (injection chains stepping ACROSS an emulated MMIO
-/// instruction, reachable once the M5 device run loop delivers
-/// interrupts adjacent to MMIO) is tracked by its own bead.
+/// Like land_at, this helper must re-arm guest_debug after an emulated
+/// device exit consumes TF. It returns at the first Debug exit, so it
+/// re-arms only after Device while waiting for that trap. An emulated
+/// MMIO write can span the write plus its successor before Debug.
 ///
 /// One guest ENTRY under single-step: enter once, return at the next
 /// debug trap. NOT one retirement — an entry that delivers a pending
@@ -316,6 +315,8 @@ pub fn step_one_entry(
             record_single_step_entry();
             match dispatch_one_exit(&mut guard, counter, None, on_exit)? {
                 ServicedExit::Debug(_) => break Ok(()),
+                // One entry may span an emulated write plus its successor:
+                // the write can consume TF without a Debug exit (see land_at).
                 ServicedExit::Device => set_singlestep(&mut guard, true)?,
                 ServicedExit::Interrupted => {}
             }

@@ -1225,7 +1225,9 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         let spec = std::env::var("DH_M7_ACCEPT_SLOT_CORES").unwrap_or_else(|_| "2-5".into());
         let cores = dh_worker::slot_manager::parse_core_list(&spec)
             .ok_or("invalid reserved slot core list")?;
-        let cores = acceptance_slot_cores(cores, 2)?;
+        const SLOT_COUNT: usize = 2;
+        let selected = cores.into_iter().take(SLOT_COUNT).collect();
+        let cores = acceptance_slot_cores(selected, SLOT_COUNT)?;
         let sys = dh_vmm::kvm::KvmSystem::open().map_err(|_| "KVM unavailable")?;
         if !sys.dirty_ring {
             return Err("KVM dirty rings required".into());
@@ -1294,7 +1296,7 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
     let (store_rt, store_handle, store, store_dir) = spawn_store_blocking();
     let svc = dh_worker::service::WorkerService::new(dh_worker::service::WorkerConfig {
         worker_id: "scripted-decisions-test".into(),
-        slot_cores: cores[..2].to_vec(),
+        slot_cores: cores.clone(),
         lease_policy: dh_worker::slot_manager::LeasePolicy::default(),
         class: proto::DeterminismClass {
             cpu_model: "fixture-test".into(),
@@ -1437,7 +1439,7 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         store,
         root,
         metadata,
-        cores: cores[..2].to_vec(),
+        cores,
         _store_rt: store_rt,
         _store_handle: store_handle,
         _store_dir: store_dir,

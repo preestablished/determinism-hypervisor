@@ -1,9 +1,11 @@
 # Scripted decisions plan and implementation provenance
 
-The numbered documents are the execution plan. The `research/` directory is a
-historical record of planning inputs, alternatives, reviews and their dispositions
-from the planning commit. Its quoted source, revision inventory, readiness status
-and rejected proposals describe that point in time; they are not current runtime
+The numbered documents and `research/` are frozen records from the planning
+commit: the execution plan, inputs, alternatives, reviews and dispositions.
+Their Ready status, future G work and Before coding instructions describe that
+planning stage; current delivery status and instructions come from the API,
+consumer guide and fixture revision file linked below. The quoted source,
+revision inventory, readiness status and rejected proposals describe that point in time; they are not current runtime
 contracts or implementation test results. Preserve those reviewed bytes and use
 `research/plan-reviews/dispositions.md` to interpret the final planning decisions.
 

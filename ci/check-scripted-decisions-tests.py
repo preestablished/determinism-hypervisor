@@ -49,13 +49,18 @@ def main():
         'frame_capture_error_before_first_frame')]
     command = ['cargo', 'test', '-p', 'dh-worker', '--test', 'scripted_decisions', '--release']
     require(command + ['--', '--ignored', '--list'], names)
-    require(command + [names[1], '--', '--ignored', '--exact', '--list'], [names[1]])
-    require(['cargo', 'test', '-p', 'dh-worker', '--lib', '--release', '--', '--list'],
-            ['service::tests::' + name for name in (
-                'scripted_stream_nonempty_usage_and_consumption',
-                'scripted_stream_capture_error_faults_after_consumption',
-                'scripted_stream_rejects_batched_inject',
-                'scripted_unary_capture_error_discards_suffix')], non_ignored=True)
+    replay_test = 'linux_scripted_decisions_dhilog_replays_20x'
+    require(command + [replay_test, '--', '--ignored', '--exact', '--list'], [replay_test])
+    service = ['cargo', 'test', '-p', 'dh-worker', '--lib', '--release']
+    stream_names = ['service::tests::' + name for name in (
+        'scripted_stream_nonempty_usage_and_consumption',
+        'scripted_stream_capture_error_faults_after_consumption',
+        'scripted_stream_rejects_batched_inject')]
+    unary_names = ['service::tests::scripted_unary_capture_error_discards_suffix']
+    require(service + ['--', '--list'], stream_names + unary_names, non_ignored=True)
+    # Pin the actual filters used by the CI execution steps, as well as names.
+    require(service + ['scripted_stream_', '--', '--list'], stream_names)
+    require(service + ['scripted_unary_capture_error_discards_suffix', '--', '--list'], unary_names)
 
 
 if __name__ == '__main__':

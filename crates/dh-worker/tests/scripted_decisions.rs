@@ -279,19 +279,31 @@ async fn record(r: &Rig, b: bool) -> Recording {
         names,
     }
 }
-async fn verify(r: &Rig, base: proto::SnapshotRef, recording: &Recording) -> proto::VerifyDone {
-    let done = common::verify_replay_done(&r.svc, base, recording.snapshot.input_log_id.clone())
+async fn verify_segment(
+    r: &Rig,
+    base: proto::SnapshotRef,
+    log_id: Vec<u8>,
+    expected_hash: &Option<proto::StateHash>,
+) -> proto::VerifyDone {
+    let log = common::input_log_payload(&r.store, &log_id).unwrap();
+    let done = common::verify_replay_done(&r.svc, base, log_id)
         .await
         .unwrap();
-    assert_eq!(done.end_state_hash, recording.run.state_hash);
+    assert_eq!(&done.end_state_hash, expected_hash);
     assert_eq!(
         done.total_icount,
-        LogReader::parse(&recording.log)
-            .unwrap()
-            .header()
-            .end_icount
+        LogReader::parse(&log).unwrap().header().end_icount
     );
     done
+}
+async fn verify(r: &Rig, base: proto::SnapshotRef, recording: &Recording) -> proto::VerifyDone {
+    verify_segment(
+        r,
+        base,
+        recording.snapshot.input_log_id.clone(),
+        &recording.run.state_hash,
+    )
+    .await
 }
 fn setup() -> Option<(Rig, tokio::runtime::Runtime)> {
     common::scripted_linux_ready_snapshot()
@@ -444,26 +456,26 @@ fn linux_scripted_decisions_unused_and_reset() {
         let split = seal(&r, &lease, &first).await;
         let firstlog = common::input_log_payload(&r.store, &split.input_log_id).unwrap();
         assert_eq!(pad_count(&firstlog), 1);
-        let done = common::verify_replay_done(
-            &r.svc,
+        let done = verify_segment(
+            &r,
             r.root.snapshot.clone().unwrap(),
             split.input_log_id.clone(),
+            &first.state_hash,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(done.end_state_hash, first.state_hash);
         let second = run(&r, &lease, script(true)[3..].to_vec(), 5).await;
         assert_eq!(second.feature_bytes, model(&script(true)));
         let final_snapshot = seal(&r, &lease, &second).await;
         let secondlog = common::input_log_payload(&r.store, &final_snapshot.input_log_id).unwrap();
         assert_eq!(pad_count(&secondlog), 0);
-        let done = common::verify_replay_done(
-            &r.svc,
+        let done = verify_segment(
+            &r,
             split.snapshot.unwrap(),
             final_snapshot.input_log_id,
+            &second.state_hash,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(done.end_state_hash, second.state_hash);
         assert_eq!(
             done.total_icount,
@@ -541,13 +553,13 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
             let first = run(&r, &lease, entries.clone(), 4).await;
             assert_eq!(first.feature_bytes, model(&entries[..4]));
             let split = seal(&r, &lease, &first).await;
-            let done = common::verify_replay_done(
-                &r.svc,
+            let done = verify_segment(
+                &r,
                 r.root.snapshot.clone().unwrap(),
                 split.input_log_id,
+                &first.state_hash,
             )
-            .await
-            .unwrap();
+            .await;
             assert_eq!(done.end_state_hash, first.state_hash);
             prefixes.push((first.state_hash, first.feature_bytes));
             let second = run(&r, &lease, entries[4..].to_vec(), 4).await;
@@ -555,10 +567,13 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
             let sealed = seal(&r, &lease, &second).await;
             let log = common::input_log_payload(&r.store, &sealed.input_log_id).unwrap();
             assert_eq!(pad_count(&log), 0);
-            let done =
-                common::verify_replay_done(&r.svc, split.snapshot.unwrap(), sealed.input_log_id)
-                    .await
-                    .unwrap();
+            let done = verify_segment(
+                &r,
+                split.snapshot.unwrap(),
+                sealed.input_log_id,
+                &second.state_hash,
+            )
+            .await;
             assert_eq!(done.end_state_hash, second.state_hash);
             finals.push((second.state_hash, second.feature_bytes));
             destroy(&r, lease).await;
@@ -579,13 +594,13 @@ fn linux_scripted_decisions_fork_starts_empty() {
         start(&r, &lease).await;
         let response = run(&r, &lease, script(false), 3).await;
         let split = seal(&r, &lease, &response).await;
-        let done = common::verify_replay_done(
-            &r.svc,
+        let done = verify_segment(
+            &r,
             r.root.snapshot.clone().unwrap(),
             split.input_log_id,
+            &response.state_hash,
         )
-        .await
-        .unwrap();
+        .await;
         assert_eq!(done.end_state_hash, response.state_hash);
         destroy(&r, lease).await;
         let parent = restore(&r, split.snapshot.unwrap()).await;

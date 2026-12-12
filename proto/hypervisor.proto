@@ -203,8 +203,14 @@ message RunRequest {
   uint64 hard_icount_cap   = 6;   // safety net for goal/sdk/frame waits; 0 ⇒ worker default (10e9)
   CaptureSpec capture      = 7;   // optional: extract features/framebuffer at the stop
                                   //   boundary (capture engine, ARCHITECTURE §6.10)
+  // Per-call occurrence script; see DecisionScriptEntry and API.md §2.11.
   repeated DecisionScriptEntry decision_script = 9;
 }
+// Explicit Proceed=(0,0), or workload kind 64..255 with a 24-bit arg.
+// At most 65,536 entries per Run. Omitted/empty exhausts on the first valid query;
+// EXHAUSTED/QUERY_INVALID return typed FAILED_PRECONDITION and fault the slot.
+// Unused entries are discarded on every exit. After success, resubmit the suffix;
+// after a fault, Destroy/Restore a sealed snapshot and resubmit its script.
 message DecisionScriptEntry {
   uint32 kind = 1;
   uint32 arg = 2;
@@ -212,8 +218,11 @@ message DecisionScriptEntry {
 message DecisionScriptUsage {
   uint32 total = 1;
   uint32 consumed = 2;
-  uint32 unused = 3;
+  uint32 unused = 3;  // total - consumed; suffix is not retained by the worker
 }
+// Nested raw prost ErrorDetail status detail for either Run RPC; never a successful Done.
+// INVALID/TOO_LONG reject before mutation; NO_DETCHANNEL leaves Paused.
+// EXHAUSTED/QUERY_INVALID are sticky runtime failures requiring Destroy/Restore.
 message DecisionScriptFailure {
   enum Reason {
     DECISION_SCRIPT_FAILURE_REASON_UNSPECIFIED = 0;
@@ -423,6 +432,7 @@ message RunWithFrameCaptureRequest {
                                        //   the budget until arms are taken literally
                                        //   (mirroring Run); the field is reserved
                                        //   for a future event-driven until arm.
+  // Same per-call rules and typed failures as RunRequest; see API.md §2.11.
   repeated DecisionScriptEntry decision_script = 5;
 }
 message FrameCaptureEvent {

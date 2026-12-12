@@ -154,7 +154,7 @@ enum ReplayInjectPlanError {
         occurrence: u32,
         iseq: Option<u32>,
         name_id: Option<u32>,
-        name: Option<String>,
+        has_name: bool,
     },
     PositionMismatch {
         answer: RecordedInjectAnswer,
@@ -174,7 +174,7 @@ impl ReplayInjectPlanError {
                 occurrence,
                 iseq,
                 name_id,
-                name,
+                has_name,
             } => ReplayDiagnosticDivergence {
                 what: "pio_answer_missing",
                 at_icount,
@@ -186,7 +186,7 @@ impl ReplayInjectPlanError {
                     detail[8..12].copy_from_slice(&name_id.unwrap_or_default().to_le_bytes());
                     detail[12] = u8::from(iseq.is_some());
                     detail[13] = u8::from(name_id.is_some());
-                    detail[14] = u8::from(name.is_some());
+                    detail[14] = u8::from(has_name);
                     detail[15] = 1;
                     detail
                 },
@@ -237,7 +237,7 @@ impl ReplayInjectFaultPlan {
                 occurrence: u32::try_from(self.cursor).unwrap_or(u32::MAX),
                 iseq,
                 name_id,
-                name: name.map(str::to_owned),
+                has_name: name.is_some(),
             });
         };
         self.cursor += 1;
@@ -284,7 +284,7 @@ impl ReplayInjectFaultPlan {
             occurrence: u32::try_from(self.cursor).unwrap_or(u32::MAX),
             iseq: None,
             name_id: None,
-            name: None,
+            has_name: false,
         })
     }
 }
@@ -539,17 +539,21 @@ where
                         error.into_divergence(icount),
                     ));
                 }
-                if ctx.log_fault().is_some() || host.host().metrics.any_anomaly() {
-                    return Err(
-                        BoundaryError::Exit("replay inject log or drain failure".into()).into(),
-                    );
+                if let Some(error) = ctx.log_fault() {
+                    return Err(BoundaryError::Exit(format!(
+                        "replay inject log failure: {error:?}"
+                    ))
+                    .into());
+                }
+                if host.host().metrics.any_anomaly() {
+                    return Err(BoundaryError::Exit("detchannel drain anomaly".into()).into());
                 }
             }
             data.fill(0);
             let bytes = value.to_le_bytes();
             let n = data.len().min(4);
             data[..n].copy_from_slice(&bytes[..n]);
-            if host.host().metrics.any_anomaly() {
+            if port != PORT_INJECT && host.host().metrics.any_anomaly() {
                 return Err(BoundaryError::Exit("detchannel drain anomaly".into()).into());
             }
             ReplayExitEvents {
@@ -685,6 +689,8 @@ fn terminal_sdk_recorded_end_hash_substitution_allowed(
     end_icount: u64,
     expected_reason: StopReason,
 ) -> bool {
+    // Tail acceptance includes exact END, but substitution is only an early-HLT
+    // accommodation. A halt exactly at END must prove its live hash normally.
     matches!(
         (tail, observed_terminal_event_icount),
         (Some(out), Some(observed_icount))
@@ -791,10 +797,22 @@ fn comparable_replay_records(log: &LogReader<'_>) -> Vec<ComparableReplayRecord>
 }
 
 fn is_inject_answer(rec: &dh_inputlog::reader::Record<'_>) -> bool {
-    matches!(rec.body(),RecordBody::DevEvent{device_id,event_type,data}
-        if device_id==dh_inputlog::dhilog::DEVICE_ID_DETCHANNEL
-        && event_type==dh_inputlog::dhilog::EVENT_PIO_ANSWER
-        && decode_pio_answer(data).is_some_and(|(port,_)|port==PORT_INJECT))
+    detchannel_pio_answer(rec).is_some_and(|(port, _)| port == PORT_INJECT)
+}
+
+// Shared by reseal comparison and first-record diagnostics: INJECT positions
+// are exact, while existing generated SDK/device records may be normalized.
+fn record_position_is_normalized(rec: &dh_inputlog::reader::Record<'_>) -> bool {
+    !is_inject_answer(rec)
+        && match rec.body() {
+            RecordBody::SdkEvent { .. } => true,
+            RecordBody::DevEvent {
+                device_id,
+                event_type,
+                ..
+            } => detchannel_exit_generated_event(device_id, event_type),
+            _ => false,
+        }
 }
 
 fn comparable_replay_records_with_options(
@@ -804,17 +822,8 @@ fn comparable_replay_records_with_options(
     log.records()
         .filter(|rec| !matches!(rec.body(), RecordBody::BisectionCheckpoint { .. }))
         .map(|rec| {
-            let normalize_position = normalize_generated_detchannel_outputs
-                && !is_inject_answer(&rec)
-                && match rec.body() {
-                    RecordBody::SdkEvent { .. } => true,
-                    RecordBody::DevEvent {
-                        device_id,
-                        event_type,
-                        ..
-                    } => detchannel_exit_generated_event(device_id, event_type),
-                    _ => false,
-                };
+            let normalize_position =
+                normalize_generated_detchannel_outputs && record_position_is_normalized(&rec);
             ComparableReplayRecord {
                 kind: rec.kind(),
                 rflags: rec.rflags(),
@@ -873,7 +882,6 @@ fn detchannel_record_event_type(record: &dh_inputlog::reader::Record<'_>) -> Opt
     }
 }
 
-#[cfg(test)]
 fn detchannel_pio_answer(record: &dh_inputlog::reader::Record<'_>) -> Option<(u16, u32)> {
     match record.body() {
         RecordBody::DevEvent {
@@ -899,31 +907,8 @@ fn normalized_generated_record_equal(
     if left.payload() != right.payload() {
         return false;
     }
-    if is_inject_answer(left) || is_inject_answer(right) {
-        return left.icount() == right.icount() && left.boundary_rip() == right.boundary_rip();
-    }
-    let normalize_position = match (left.body(), right.body()) {
-        (RecordBody::SdkEvent { .. }, RecordBody::SdkEvent { .. }) => true,
-        (
-            RecordBody::DevEvent {
-                device_id,
-                event_type,
-                ..
-            },
-            RecordBody::DevEvent {
-                device_id: right_device_id,
-                event_type: right_event_type,
-                ..
-            },
-        ) if device_id == right_device_id
-            && event_type == right_event_type
-            && detchannel_exit_generated_event(device_id, event_type) =>
-        {
-            true
-        }
-        _ => false,
-    };
-    normalize_position
+    // Equal kind, flags and payload above imply the same normalization class.
+    record_position_is_normalized(left)
         || (left.icount() == right.icount() && left.boundary_rip() == right.boundary_rip())
 }
 
@@ -1888,6 +1873,27 @@ where
         )
     };
 
+    // One terminal mapping keeps strict INJECT failures on the same bisection
+    // diagnostic path as other END failures.
+    let terminal_divergence = |what: &'static str,
+                               at_icount: u64,
+                               expected: [u8; 32],
+                               got: [u8; 32]|
+     -> Result<ReplayError, ReplayError> {
+        if bisection_index.is_some() {
+            Ok(ReplayError::BisectionDivergence(
+                terminal_bisection_divergence(what, expected, got)?,
+            ))
+        } else {
+            Ok(ReplayError::Divergence {
+                what,
+                at_icount,
+                expected,
+                got,
+            })
+        }
+    };
+
     // ── Walk the canonical records ────────────────────────────────────────
     let canonical: Vec<_> = log.canonical().collect();
     macro_rules! replay_frame_marks_before {
@@ -2224,21 +2230,17 @@ where
             .clock
             .vns_from_icount(live_icount)
             .ok_or_else(|| ReplayError::Run("live end vns conversion overflow".into()))?;
-        if let Err(error) = validate_inject_end(true, header, live_icount, live_vns, live_end) {
-            if let ReplayError::Divergence {
+        if let Err(error) = validate_inject_end(header, live_icount, live_vns, live_end) {
+            let ReplayError::Divergence {
                 what,
+                at_icount,
                 expected,
                 got,
-                ..
-            } = &error
-            {
-                if bisection_index.is_some() {
-                    return Err(ReplayError::BisectionDivergence(
-                        terminal_bisection_divergence(what, *expected, *got)?,
-                    ));
-                }
-            }
-            return Err(error);
+            } = error
+            else {
+                return Err(error);
+            };
+            return Err(terminal_divergence(what, at_icount, expected, got)?);
         }
         live_icount
     } else {
@@ -2283,21 +2285,12 @@ where
     };
     if let Some(error) = unconsumed_inject_answer {
         let divergence = error.into_divergence(header.end_icount);
-        if bisection_index.is_some() {
-            return Err(ReplayError::BisectionDivergence(
-                terminal_bisection_divergence(
-                    divergence.what,
-                    divergence.expected,
-                    divergence.got,
-                )?,
-            ));
-        }
-        return Err(ReplayError::Divergence {
-            what: divergence.what,
-            at_icount: divergence.at_icount,
-            expected: divergence.expected,
-            got: divergence.got,
-        });
+        return Err(terminal_divergence(
+            divergence.what,
+            divergence.at_icount,
+            divergence.expected,
+            divergence.got,
+        )?);
     }
 
     // ── The reseal hammer ─────────────────────────────────────────────────
@@ -2356,35 +2349,22 @@ where
                 .zip(&got)
                 .position(|(a, b)| a != b)
                 .unwrap_or(expected.len().min(got.len()));
-            if bisection_index.is_some() {
-                return Err(ReplayError::BisectionDivergence(
-                    terminal_bisection_divergence(
-                        "inject answer tuples",
-                        inject_tuple_detail(expected.get(first)),
-                        inject_tuple_detail(got.get(first)),
-                    )?,
-                ));
-            }
-            return Err(ReplayError::Divergence {
-                what: "inject answer tuples",
-                at_icount: expected
+            return Err(terminal_divergence(
+                "inject answer tuples",
+                expected
                     .get(first)
                     .or_else(|| got.get(first))
                     .map_or(live_icount, |tuple| tuple.0),
-                expected: inject_tuple_detail(expected.get(first)),
-                got: inject_tuple_detail(got.get(first)),
-            });
+                inject_tuple_detail(expected.get(first)),
+                inject_tuple_detail(got.get(first)),
+            )?);
         }
     }
 
     Ok(ReplayOutcome {
         records_applied,
         epoch_hashes_verified: verified as u64,
-        end_icount: if has_inject {
-            live_icount
-        } else {
-            header.end_icount
-        },
+        end_icount: live_icount,
         end_state_hash: live_end,
         resealed,
     })
@@ -2409,30 +2389,19 @@ fn inject_tuple_detail(tuple: Option<&(u64, u64, u32)>) -> [u8; 32] {
 
 fn inject_tuples(log: &LogReader<'_>) -> Vec<(u64, u64, u32)> {
     log.canonical()
-        .filter(|rec| is_inject_answer(rec))
-        .map(|rec| {
-            let RecordBody::DevEvent { data, .. } = rec.body() else {
-                unreachable!()
-            };
-            (
-                rec.icount(),
-                rec.boundary_rip(),
-                decode_pio_answer(data).unwrap().1,
-            )
+        .filter_map(|rec| {
+            let (port, value) = detchannel_pio_answer(&rec)?;
+            (port == PORT_INJECT).then_some((rec.icount(), rec.boundary_rip(), value))
         })
         .collect()
 }
 
 fn validate_inject_end(
-    has_inject: bool,
     header: &Header,
     live_icount: u64,
     live_vns: u64,
     live_hash: [u8; 32],
 ) -> Result<(), ReplayError> {
-    if !has_inject {
-        return Ok(());
-    }
     for (what, expected, got) in [
         (
             "end_icount",
@@ -2596,7 +2565,7 @@ mod tests {
             occurrence: 1,
             iseq: Some(1),
             name_id: None,
-            name: None,
+            has_name: false,
         }
         .into_divergence(0);
         assert_ne!(missing.expected, missing.got);
@@ -2698,12 +2667,11 @@ mod tests {
             (header.end_icount, header.end_vns, [0x99; 32]),
         ] {
             assert!(matches!(
-                validate_inject_end(true, header, icount, vns, hash),
+                validate_inject_end(header, icount, vns, hash),
                 Err(ReplayError::Divergence { .. })
             ));
         }
         assert!(validate_inject_end(
-            true,
             header,
             header.end_icount,
             header.end_vns,
@@ -2823,11 +2791,11 @@ mod tests {
                 &mut irqs,
             );
             assert_eq!(
-                host.pio_in_checked(PORT_INJECT, &mut ctx, |p, v| p.finish_inject_in(v)),
+                host.pio_in_checked(&mut ctx, |p, v| p.finish_inject_in(v)),
                 Ok(value)
             );
             assert!(ctx.log_fault().is_none());
-            host.with_inject_plan_mut(|p| p.commit_inject_in());
+            host.with_inject_plan_mut(|p| p.commit_inject_in()).unwrap();
         }
         let mut snapshot = Vec::new();
         host.snapshot(&mut snapshot);

@@ -10,7 +10,10 @@ Entries are `{kind:0,arg:0}` for explicit Proceed, or workload kinds 64..255
 with arguments 0..16777215. Platform kinds 1..63 are excluded. Maximum length
 is 65,536. Validation occurs before slot mutation. Successful responses,
 including streaming Done, contain `decision_script_usage {total,consumed,unused}`.
-Unused choices are discarded on every exit. Send the remaining suffix explicitly.
+Unused choices are discarded on every exit. After a successful stop, send the
+remaining suffix explicitly from that boundary. After a fault, Restore the last
+sealed snapshot and resubmit its script; aborted-attempt counts are diagnostic
+and cannot serve as a continuation cursor for the restored guest.
 
 Invalid encodings return INVALID_ARGUMENT / DECISION_SCRIPT_INVALID. A nonempty
 script without detchannel returns FAILED_PRECONDITION /
@@ -143,13 +146,13 @@ checksums are unavailable. Only an explicit developer value 1 permits skipping.
 ```sh
 set -euo pipefail
 export DH_M7_ACCEPT_SLOT_CORES="${DH_M7_ACCEPT_SLOT_CORES:-2-5}"
-export DH_SCRIPTED_FIXTURE_DIR=target/scripted-decisions-fixture
+export DH_SCRIPTED_FIXTURE_DIR="${DH_SCRIPTED_FIXTURE_DIR:-target/scripted-decisions-fixture}"
 python3 ci/check-scripted-decisions-tests.py
 DH_SCRIPTED_REQUIRE_KVM=1 cargo test -p dh-worker --lib --release scripted_stream_ -- --nocapture --test-threads=1
 DH_SCRIPTED_REQUIRE_KVM=1 cargo test -p dh-worker --lib --release scripted_unary_capture_error_discards_suffix -- --nocapture --test-threads=1
-DH_SCRIPTED_ALLOW_SKIP=0 DH_SCRIPTED_FIXTURE_DIR=target/scripted-decisions-fixture cargo test -p dh-worker --test scripted_decisions --release -- --ignored --nocapture --test-threads=1
+DH_SCRIPTED_ALLOW_SKIP=0 cargo test -p dh-worker --test scripted_decisions --release -- --ignored --nocapture --test-threads=1
 rm -f target/scripted-decisions-evidence/evidence.json
-DH_SCRIPTED_ALLOW_SKIP=0 DH_SCRIPTED_FIXTURE_DIR=target/scripted-decisions-fixture cargo test -p dh-worker --test scripted_decisions --release linux_scripted_decisions_dhilog_replays_20x -- --ignored --exact --nocapture --test-threads=1
+DH_SCRIPTED_ALLOW_SKIP=0 cargo test -p dh-worker --test scripted_decisions --release linux_scripted_decisions_dhilog_replays_20x -- --ignored --exact --nocapture --test-threads=1
 python3 ci/check-scripted-decisions-evidence.py target/scripted-decisions-evidence/evidence.json
 ```
 

@@ -1642,7 +1642,7 @@ const FRAME_STREAM_CHANNEL_CAPACITY: usize = 2;
 const FRAME_STREAM_STALL_WATCHDOG: Duration = Duration::from_secs(30);
 
 #[cfg(target_arch = "x86_64")]
-type FrameStreamSender = tokio::sync::mpsc::Sender<Result<proto::FrameCaptureEvent, Status>>;
+type FrameStreamSender = tokio::sync::mpsc::Sender<proto::FrameCaptureEvent>;
 
 /// RAII backpressure-hold accounting: decrements the
 /// `dh_worker_frame_holds_in_progress` gauge (and observes the hold
@@ -1690,9 +1690,9 @@ fn stream_frame_event(
 ) -> (dh_vmm::runctl::FrameSinkFlow, Option<&'static str>) {
     use tokio::sync::mpsc::error::TrySendError;
     let emit_start = Instant::now();
-    let mut event = Ok(proto::FrameCaptureEvent {
+    let mut event = proto::FrameCaptureEvent {
         msg: Some(proto::frame_capture_event::Msg::Frame(frame)),
-    });
+    };
     let mut hold: Option<FrameHoldGuard<'_>> = None;
     loop {
         match tx.try_send(event) {
@@ -1742,14 +1742,18 @@ impl Drop for FrameStreamThreadGuard {
 
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 fn frame_capture_response_stream(
-    frames: tokio::sync::mpsc::Receiver<Result<proto::FrameCaptureEvent, Status>>,
-    decision_error: tokio::sync::oneshot::Receiver<Status>,
+    frames: tokio::sync::mpsc::Receiver<proto::FrameCaptureEvent>,
+    terminal_error: tokio::sync::oneshot::Receiver<Status>,
 ) -> ResponseStream<proto::FrameCaptureEvent> {
     use tokio_stream::StreamExt;
-    let terminal = tokio_stream::once(decision_error)
+    let terminal = tokio_stream::once(terminal_error)
         .then(|receiver| async move { receiver.await.ok().map(Err) })
         .filter_map(|event| event);
-    Box::pin(tokio_stream::wrappers::ReceiverStream::new(frames).chain(terminal))
+    Box::pin(
+        tokio_stream::wrappers::ReceiverStream::new(frames)
+            .map(Ok)
+            .chain(terminal),
+    )
 }
 
 /// Bounded terminal delivery (dual-review finding I1): when the watchdog
@@ -1764,7 +1768,7 @@ fn frame_capture_response_stream(
 #[cfg(target_arch = "x86_64")]
 fn send_terminal_frame_event(
     tx: &FrameStreamSender,
-    event: Result<proto::FrameCaptureEvent, Status>,
+    event: proto::FrameCaptureEvent,
     stall_deadline: Duration,
 ) -> bool {
     use tokio::sync::mpsc::error::TrySendError;
@@ -2971,7 +2975,7 @@ fn service_exit_with_detchannel(
                     .with_inject_plan_mut(|p| p.begin_inject_in(position));
                 let value = match host
                     .host_mut()
-                    .pio_in_checked(port, &mut ctx, |p, v| p.finish_inject_in(v))
+                    .pio_in_checked(&mut ctx, |p, v| p.finish_inject_in(v))
                 {
                     Ok(value) => value,
                     Err(error) => {
@@ -2998,8 +3002,12 @@ fn service_exit_with_detchannel(
                     ));
                 }
                 host.host_mut()
-                    .with_inject_plan_mut(|p| p.commit_inject_in());
+                    .with_inject_plan_mut(|p| p.commit_inject_in())
+                    .map_err(|_| {
+                        dh_vmm::boundary::BoundaryError::Exit("rejected inject commit".into())
+                    })?;
                 data.copy_from_slice(&value.to_le_bytes());
+                return Ok(Vec::new());
             } else {
                 let value = host.host_mut().pio_in(port, &mut ctx);
                 data.fill(0);
@@ -3681,16 +3689,10 @@ fn capture_epoch_bisection_checkpoint(
     ))
 }
 
-/// The recorded-run core shared by `Run` and `RunWithFrameCapture`:
-/// occupies the slot's actor thread, drives one segment with the
-/// recording rail attached, and lands the slot Paused at the stop
-/// boundary. `frame_hook`, when present, receives one `CapturedFrame`
-/// per FRAME_MARK with the vCPU held at that boundary; its return value
-/// continues or stops the run (streaming cancel/watchdog). The hook is
-/// capture-neutral: chain links stay on the epoch grid plus the final
-/// stop, exactly as a plain Run.
+/// After the rail restores the bus, latch QueryInvalid for malformed IO
+/// and return an owned copy of the sticky script failure, if any.
 #[cfg(target_arch = "x86_64")]
-fn take_recording_decision_failure(
+fn recording_decision_failure(
     bus: &mut dh_devices::MmioBus,
     error: &dh_vmm::runctl::RunError,
     start_segment_icount: u64,
@@ -3714,9 +3716,18 @@ fn take_recording_decision_failure(
             })
         });
     }
-    host.with_inject_plan_mut(|p| p.take_failure())
+    host.with_inject_plan_mut(|p| p.latched_failure())
 }
 
+/// The recorded-run core shared by `Run` and `RunWithFrameCapture`:
+/// occupies the slot's actor thread, drives one segment with the
+/// recording rail attached, and lands the slot Paused at the stop
+/// boundary. `frame_hook`, when present, receives one `CapturedFrame`
+/// per FRAME_MARK with the vCPU held at that boundary; its return value
+/// continues or stops the run (streaming cancel/watchdog). The hook is
+/// capture-neutral: chain links stay on the epoch grid plus the final
+/// stop, exactly as a plain Run.
+/// Installs this call's script and clears it through finish_run/abort_run.
 #[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn drive_recorded_run<F>(
@@ -4206,7 +4217,7 @@ where
         Err(e) => {
             runtime.thread = RuntimeThreadState::Faulted(e.to_string());
             let _ = manager.mark_faulted(lease.slot_id);
-            let failure = take_recording_decision_failure(
+            let failure = recording_decision_failure(
                 &mut runtime.bus,
                 &e,
                 start_segment_icount,
@@ -5663,7 +5674,7 @@ impl HypervisorWorker for WorkerService {
             };
 
             let (tx, rx) = tokio::sync::mpsc::channel(FRAME_STREAM_CHANNEL_CAPACITY);
-            let (decision_error_tx, decision_error_rx) = tokio::sync::oneshot::channel();
+            let (terminal_error_tx, terminal_error_rx) = tokio::sync::oneshot::channel();
             let thread_metrics = metrics.clone();
             let spawn = std::thread::Builder::new()
                 .name(format!("dh-frames-{}", lease.slot_id))
@@ -5751,24 +5762,18 @@ impl HypervisorWorker for WorkerService {
                         (Err(_), None) => "fault",
                     };
                     thread_metrics.record_frame_stream_termination(termination);
-                    let terminal = match result {
-                        Ok(done) => Ok(proto::FrameCaptureEvent {
-                            msg: Some(proto::frame_capture_event::Msg::Done(done)),
-                        }),
-                        Err(e) => Err(e),
-                    };
-                    match terminal {
+                    match result {
                         Err(error) => {
                             // A slow reader must still receive the fault after
                             // queued frames, without keeping this producer alive.
-                            let _ = decision_error_tx.send(error);
+                            let _ = terminal_error_tx.send(error);
                         }
-                        terminal => {
-                            let _ = send_terminal_frame_event(
-                                &tx,
-                                terminal,
-                                FRAME_STREAM_STALL_WATCHDOG,
-                            );
+                        Ok(done) => {
+                            let event = proto::FrameCaptureEvent {
+                                msg: Some(proto::frame_capture_event::Msg::Done(done)),
+                            };
+                            let _ =
+                                send_terminal_frame_event(&tx, event, FRAME_STREAM_STALL_WATCHDOG);
                         }
                     }
                 });
@@ -5779,7 +5784,7 @@ impl HypervisorWorker for WorkerService {
             }
             Ok(Response::new(frame_capture_response_stream(
                 rx,
-                decision_error_rx,
+                terminal_error_rx,
             )))
         }
         #[cfg(not(target_arch = "x86_64"))]
@@ -5856,18 +5861,17 @@ mod tests {
                 total: 0,
                 consumed: 0,
                 context: Default::default(),
-                entry_index: 0,
             },
             0,
         );
         for expected in [scripted, Status::data_loss("synthetic log failure")] {
             let (frames_tx, frames_rx) = tokio::sync::mpsc::channel(1);
             frames_tx
-                .try_send(Ok(proto::FrameCaptureEvent {
+                .try_send(proto::FrameCaptureEvent {
                     msg: Some(proto::frame_capture_event::Msg::Frame(
                         proto::CapturedFrame::default(),
                     )),
-                }))
+                })
                 .unwrap();
             let (terminal_tx, terminal_rx) = tokio::sync::oneshot::channel();
             let code = expected.code();
@@ -5900,12 +5904,12 @@ mod tests {
             }
         }
 
-        fn done_event() -> Result<proto::FrameCaptureEvent, Status> {
-            Ok(proto::FrameCaptureEvent {
+        fn done_event() -> proto::FrameCaptureEvent {
+            proto::FrameCaptureEvent {
                 msg: Some(proto::frame_capture_event::Msg::Done(
                     proto::RunResponse::default(),
                 )),
-            })
+            }
         }
 
         #[test]
@@ -6186,7 +6190,7 @@ mod tests {
         let failure = runtime_detchannel_mut(&mut rail.bus)
             .unwrap()
             .host_mut()
-            .with_inject_plan_mut(|p| p.take_failure())
+            .with_inject_plan_mut(|p| p.latched_failure())
             .unwrap();
         crate::scripted_decisions::error_to_status(failure, 0)
     }
@@ -6247,7 +6251,7 @@ mod tests {
         assert!(runtime_detchannel_mut(&mut rail.bus)
             .unwrap()
             .host_mut()
-            .with_inject_plan_mut(|plan| plan.take_failure())
+            .with_inject_plan_mut(|plan| plan.latched_failure())
             .is_none());
     }
     #[cfg(target_arch = "x86_64")]
@@ -6301,7 +6305,7 @@ mod tests {
                 dh_vmm::runctl::RunError::Boundary(error)
             };
             let before = rail.log.record_count();
-            let failure = take_recording_decision_failure(&mut rail.bus, &error, 0, 100).unwrap();
+            let failure = recording_decision_failure(&mut rail.bus, &error, 0, 100).unwrap();
             let status = crate::scripted_decisions::error_to_status(failure, 0);
             assert_eq!(status.code(), tonic::Code::FailedPrecondition);
             let detail = runtime_status_detail(&status);
@@ -6336,7 +6340,7 @@ mod tests {
         assert!(runtime_detchannel_mut(&mut rail.bus)
             .unwrap()
             .host_mut()
-            .with_inject_plan_mut(|p| p.take_failure())
+            .with_inject_plan_mut(|p| p.latched_failure())
             .is_none());
     }
     #[cfg(target_arch = "x86_64")]
@@ -6360,7 +6364,7 @@ mod tests {
         assert!(runtime_detchannel_mut(&mut rail.bus)
             .unwrap()
             .host_mut()
-            .with_inject_plan_mut(|p| p.take_failure())
+            .with_inject_plan_mut(|p| p.latched_failure())
             .is_none());
     }
 

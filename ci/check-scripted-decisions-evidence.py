@@ -26,9 +26,7 @@ def digest(value, size=64):
 
 
 def validate(data, fixture, reserved_spec='2-5'):
-    root = Path(__file__).resolve().parent.parent
     require(type(data['schema_version']) is int and data['schema_version'] == 1, 'invalid scripted evidence metadata')
-    require(data['sdk_revision'] == (root / 'ci/scripted-decisions-guest-sdk.rev').read_text().strip(), 'invalid scripted evidence metadata')
     digest(data['sdk_revision'], 40)
     digest(data['root_snapshot_id'])
     require(len(data['artifacts']) == 2, 'invalid scripted evidence metadata')

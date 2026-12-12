@@ -42,13 +42,11 @@ pub enum DecisionScriptError {
     },
     Exhausted {
         context: QueryContext,
-        entry_index: u32,
         total: u32,
         consumed: u32,
     },
     QueryInvalid {
         context: QueryContext,
-        entry_index: u32,
         total: u32,
         consumed: u32,
     },
@@ -98,11 +96,15 @@ pub fn usage_to_proto(u: DecisionScriptUsage) -> proto::DecisionScriptUsage {
     }
 }
 #[derive(Debug)]
+enum AttemptStage {
+    Begun,
+    Decided(u32),
+    Validated,
+}
+#[derive(Debug)]
 struct Attempt {
     context: QueryContext,
-    calls: u8,
-    candidate: Option<u32>,
-    validated: bool,
+    stage: AttemptStage,
 }
 #[derive(Debug)]
 struct Active {
@@ -135,9 +137,7 @@ impl ScriptedFaultPlan {
                     position,
                     ..Default::default()
                 },
-                calls: 0,
-                candidate: None,
-                validated: false,
+                stage: AttemptStage::Begun,
             });
         } else {
             self.latch_query_invalid(position);
@@ -148,8 +148,8 @@ impl ScriptedFaultPlan {
             return Err(e.clone());
         }
         if let Some(attempt) = self.active.as_mut().and_then(|a| a.attempt.as_mut()) {
-            if attempt.calls == 1 && attempt.candidate == Some(value) && !attempt.validated {
-                attempt.validated = true;
+            if matches!(attempt.stage, AttemptStage::Decided(candidate) if candidate == value) {
+                attempt.stage = AttemptStage::Validated;
                 return Ok(());
             }
         }
@@ -158,16 +158,22 @@ impl ScriptedFaultPlan {
         Err(self.failure.clone().expect("latched invalid attempt"))
     }
     /// Called only after validation, append and log/metric health checks.
-    pub fn commit_inject_in(&mut self) {
-        if self.failure.is_some() {
-            return;
+    pub fn commit_inject_in(&mut self) -> Result<(), DecisionScriptError> {
+        if let Some(error) = &self.failure {
+            return Err(error.clone());
         }
         if let Some(a) = &mut self.active {
-            if a.attempt.as_ref().is_some_and(|t| t.validated) {
+            if a.attempt
+                .as_ref()
+                .is_some_and(|t| matches!(t.stage, AttemptStage::Validated))
+            {
                 a.consumed += 1;
                 a.attempt = None;
+                return Ok(());
             }
         }
+        self.latch_query_invalid(self.context().position);
+        Err(self.failure.clone().expect("latched invalid commit"))
     }
     fn context(&self) -> QueryContext {
         self.active
@@ -180,18 +186,28 @@ impl ScriptedFaultPlan {
         if self.failure.is_some() {
             return;
         }
-        let mut context = self.context();
-        context.position = position;
+        // An unfinished attempt owns both its identity and its position.
+        // Without one, only the current IN position is known.
+        let context = self
+            .active
+            .as_ref()
+            .and_then(|a| a.attempt.as_ref())
+            .map(|attempt| attempt.context.clone())
+            .unwrap_or(QueryContext {
+                position,
+                ..Default::default()
+            });
         let u = self.usage();
         self.failure = Some(DecisionScriptError::QueryInvalid {
             context,
-            entry_index: u.consumed,
             total: u.total,
             consumed: u.consumed,
         });
     }
-    pub fn take_failure(&mut self) -> Option<DecisionScriptError> {
-        self.failure.take()
+    /// Return an owned status-mapping copy; keep the first failure latched
+    /// until outer Run cleanup, so inspecting it cannot re-enable commit.
+    pub fn latched_failure(&self) -> Option<DecisionScriptError> {
+        self.failure.clone()
     }
     pub fn usage(&self) -> DecisionScriptUsage {
         self.active
@@ -229,8 +245,7 @@ impl FaultPlan for ScriptedFaultPlan {
             self.latch_query_invalid(InjectInContext::default());
             return FaultDecision::Proceed;
         };
-        t.calls = t.calls.saturating_add(1);
-        if t.calls != 1 {
+        if !matches!(t.stage, AttemptStage::Begun) {
             let pos = t.context.position;
             self.latch_query_invalid(pos);
             return FaultDecision::Proceed;
@@ -241,13 +256,12 @@ impl FaultPlan for ScriptedFaultPlan {
         let Some(&choice) = a.entries.get(a.consumed as usize) else {
             self.failure = Some(DecisionScriptError::Exhausted {
                 context: t.context.clone(),
-                entry_index: a.consumed,
                 total: a.entries.len() as u32,
                 consumed: a.consumed,
             });
             return FaultDecision::Proceed;
         };
-        t.candidate = Some(choice.pack());
+        t.stage = AttemptStage::Decided(choice.pack());
         choice
     }
 }
@@ -285,28 +299,26 @@ pub fn error_to_status(error: DecisionScriptError, slot_id: u64) -> tonic::Statu
         ),
         Exhausted {
             context,
-            entry_index,
             total,
             consumed,
         } => (
             tonic::Code::FailedPrecondition,
             "DECISION_SCRIPT_EXHAUSTED",
             Reason::DecisionScriptFailureReasonExhausted,
-            Some(entry_index),
+            Some(consumed),
             total,
             consumed,
             context,
         ),
         QueryInvalid {
             context,
-            entry_index,
             total,
             consumed,
         } => (
             tonic::Code::FailedPrecondition,
             "DECISION_QUERY_INVALID",
             Reason::DecisionScriptFailureReasonQueryInvalid,
-            Some(entry_index),
+            Some(consumed),
             total,
             consumed,
             context,
@@ -385,7 +397,7 @@ mod tests {
             (500, None, 0),
         ] {
             assert_eq!(attempt(&mut p, seq, name), value);
-            p.commit_inject_in();
+            p.commit_inject_in().unwrap();
         }
         assert_eq!(
             p.finish_run(),
@@ -408,21 +420,21 @@ mod tests {
         ));
         p.latch_query_invalid(InjectInContext::default());
         assert!(matches!(
-            p.take_failure(),
+            p.latched_failure(),
             Some(DecisionScriptError::Exhausted { .. })
         ));
         assert_eq!(p.usage().consumed, 0);
         p.begin_run(script(&[(64, 0)]));
         p.begin_inject_in(InjectInContext::default());
         assert!(p.finish_inject_in(0).is_err());
-        assert!(p.take_failure().is_some());
+        assert!(p.latched_failure().is_some());
     }
     #[test]
     fn reports_unused_and_resets_between_runs() {
         let mut p = ScriptedFaultPlan::default();
         p.begin_run(script(&[(64, 0), (64, 1)]));
         attempt(&mut p, 1, None);
-        p.commit_inject_in();
+        p.commit_inject_in().unwrap();
         assert_eq!(
             p.finish_run(),
             DecisionScriptUsage {
@@ -437,7 +449,7 @@ mod tests {
         assert!(p.finish_inject_in(0).is_err());
         p.abort_run();
         assert_eq!(p.usage(), DecisionScriptUsage::default());
-        assert!(p.take_failure().is_none());
+        assert!(p.latched_failure().is_none());
     }
     #[test]
     fn staged_choice_advances_only_after_commit() {
@@ -447,27 +459,62 @@ mod tests {
         assert_eq!(p.usage().consumed, 0);
         // Trace/append failure: no commit and no accepted choice.
         p.latch_query_invalid(InjectInContext::default());
-        p.commit_inject_in();
+        let first = p.latched_failure().unwrap();
+        assert_eq!(p.commit_inject_in(), Err(first.clone()));
+        assert_eq!(p.latched_failure(), Some(first));
         assert_eq!(p.finish_run().consumed, 0);
         p.begin_run(script(&[(0, 0)]));
         attempt(&mut p, 1, None);
         assert_eq!(p.usage().consumed, 0);
-        p.commit_inject_in();
+        p.commit_inject_in().unwrap();
         assert_eq!(p.finish_run().consumed, 1);
+        // Invalid commit order never reports success or advances the cursor.
+        for stage in 0..3 {
+            p.begin_run(script(&[(64, 0)]));
+            if stage > 0 {
+                p.begin_inject_in(InjectInContext::default());
+            }
+            if stage > 1 {
+                p.decide(1, 1, None);
+            }
+            assert!(p.commit_inject_in().is_err());
+            assert_eq!(p.usage().consumed, 0);
+        }
+        p.begin_run(script(&[(64, 0)]));
+        attempt(&mut p, 1, None);
+        p.commit_inject_in().unwrap();
+        assert!(p.commit_inject_in().is_err());
+        assert_eq!(p.usage().consumed, 1);
+        p.begin_run(script(&[(64, 0)]));
+        let position = InjectInContext {
+            segment_icount: 7,
+            cumulative_icount: 107,
+        };
+        p.begin_inject_in(position);
+        p.decide(9, 2, Some("point"));
+        p.begin_inject_in(InjectInContext {
+            segment_icount: 8,
+            cumulative_icount: 108,
+        });
+        let Some(DecisionScriptError::QueryInvalid { context, .. }) = p.latched_failure() else {
+            panic!("duplicate begin must fault the unfinished attempt");
+        };
+        assert_eq!(context.position, position);
+        assert_eq!(context.iseq, Some(9));
     }
     #[test]
     fn duplicate_decide_preserves_accepted_count() {
         let mut p = ScriptedFaultPlan::default();
         p.begin_run(script(&[(64, 0), (64, 1)]));
         attempt(&mut p, 1, None);
-        p.commit_inject_in();
+        p.commit_inject_in().unwrap();
         p.begin_inject_in(InjectInContext::default());
         p.decide(2, 1, None);
         for _ in 0..300 {
             p.decide(2, 1, None);
         }
         assert!(p.finish_inject_in(320).is_err());
-        p.commit_inject_in();
+        assert!(p.commit_inject_in().is_err());
         assert_eq!(p.usage().consumed, 1);
     }
     #[test]
@@ -485,7 +532,10 @@ mod tests {
             let e = p.finish_inject_in(123).unwrap_err();
             assert_eq!(p.finish_inject_in(64), Err(e.clone()));
             p.latch_query_invalid(InjectInContext::default());
-            assert_eq!(p.take_failure(), Some(e));
+            assert_eq!(p.latched_failure(), Some(e.clone()));
+            assert_eq!(p.commit_inject_in(), Err(e.clone()));
+            assert_eq!(p.usage().consumed, 0);
+            assert_eq!(p.latched_failure(), Some(e));
         }
     }
     #[test]
@@ -530,7 +580,6 @@ mod tests {
             (
                 DecisionScriptError::Exhausted {
                     context: ctx.clone(),
-                    entry_index: 3,
                     total: 3,
                     consumed: 3,
                 },
@@ -544,7 +593,6 @@ mod tests {
             (
                 DecisionScriptError::QueryInvalid {
                     context: ctx,
-                    entry_index: 0,
                     total: 3,
                     consumed: 0,
                 },
