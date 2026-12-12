@@ -320,7 +320,7 @@ mod tests {
             arg: 0x00ff_ffff,
         };
         let request = v1::RunRequest {
-            decision_script: vec![entry.clone()],
+            decision_script: vec![entry],
             ..Default::default()
         };
         assert_eq!(

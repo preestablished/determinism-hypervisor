@@ -160,48 +160,10 @@ fn configured_slot_cores() -> Vec<u32> {
     }
 }
 
-fn available_cores() -> Option<BTreeSet<u32>> {
-    let online = std::fs::read_to_string("/sys/devices/system/cpu/online").ok()?;
-    let online: BTreeSet<_> = parse_core_list(online.trim())?.into_iter().collect();
-    let allowed = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status.lines().find_map(|line| {
-                line.strip_prefix("Cpus_allowed_list:")
-                    .map(|value| value.trim().to_owned())
-            })
-        })
-        .and_then(|spec| parse_core_list(&spec))
-        .map(|cores| cores.into_iter().collect::<BTreeSet<_>>())
-        .unwrap_or_else(|| online.clone());
-    Some(online.intersection(&allowed).copied().collect())
-}
-
 fn acceptance_slot_cores() -> TestResult<Vec<u32>> {
-    if !common::kvm_available() {
-        return Err("/dev/kvm is unavailable".into());
-    }
-
     let cores = configured_slot_cores();
-    assert_eq!(
-        cores.len(),
-        ACCEPT_SLOTS,
-        "{SLOT_CORES_ENV} must list exactly {ACCEPT_SLOTS} dedicated slot cores"
-    );
-
-    let available =
-        available_cores().ok_or_else(|| "could not read available CPU core set".to_owned())?;
-    let missing: Vec<_> = cores
-        .iter()
-        .copied()
-        .filter(|core| !available.contains(core))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "slot cores unavailable in this process affinity: {missing:?}"
-        ));
-    }
-    Ok(cores)
+    assert_eq!(cores.len(), ACCEPT_SLOTS, "dedicated slot count");
+    common::acceptance_slot_cores(cores, ACCEPT_SLOTS)
 }
 
 fn acceptance_slot_cores_or_skip() -> Option<Vec<u32>> {

@@ -218,3 +218,21 @@ past it to finish the in-flight batch before checking aggregate throughput.
    scaled-down M7 100-fork VerifyReplay run via
    `.github/workflows/nightly-drift.yaml`. The kvm-intel job is a
    required merge check (see `CONTRIBUTING.md`).
+
+## Scripted decisions
+
+The independent plain decision-tree fixture is pinned only in the separate
+`guest-sdk-fixture` checkout; workspace siblings remain floating. See
+[the consumer guide](../guides/scripted-decisions.md) for native prerequisites,
+request examples, segmentation, recovery and exact gate commands.
+
+| Gate | Location | Prerequisites and evidence |
+| --- | --- | --- |
+| Pure contract/model and checked detchannel tests | ci / host, both architectures | `check-scripted-decisions-tests.py --host`, dh-proto, worker pure module, dh-devices; no KVM |
+| Worker service/replay rail regressions | hosted x86 workspace tests | Synthetic channel memory; no KVM for rail tests |
+| Prepare scripted decisions fixture | ci / kvm-intel | Clean pinned SDK, native build tools/musl, private image-workspace cache, verified fixture.json |
+| Scripted decision service regressions | ci / kvm-intel | Three explicitly discovered capture tests, DH_SCRIPTED_REQUIRE_KVM=1; missing prerequisites fail |
+| Scripted decisions acceptance | ci / kvm-intel | Nine explicitly discovered ignored Linux tests, DH_SCRIPTED_ALLOW_SKIP=0; two reserved slot cores |
+| Scripted decisions replay 20x | ci / kvm-intel | Exact focused test; 20 independent replays of each A/B log; evidence validator requires all 40 rows |
+| Upload scripted decisions evidence | ci / kvm-intel, always | `scripted-decisions-evidence`; missing files fail |
+| Existing GS-7 inject replay | Optional artifact-dependent suite | Migrated to two explicit workload choices; existing baseline fixture lacks required inject traffic and decision LogLine. Compile coverage is not a live pass. |
