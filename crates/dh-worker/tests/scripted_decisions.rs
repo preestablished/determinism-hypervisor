@@ -260,6 +260,10 @@ async fn record(r: &Rig, b: bool) -> Recording {
         .find(|r| matches!(r.body(), RecordBody::PadSet { .. }))
         .unwrap();
     assert_eq!(pad.icount(), 1);
+    assert!(
+        answers(&log).iter().all(|answer| answer.2 == 0),
+        "canonical INJECT RIP policy"
+    );
     assert_eq!(
         answers(&log).iter().map(|r| r.3).collect::<Vec<_>>(),
         entries
@@ -323,7 +327,7 @@ fn linux_scripted_decisions_same_branch_repeats() {
         }
     });
 }
-fn canonical(bytes: &[u8], cutoff: Option<u32>) -> Vec<(u8, u8, u64, u64, Vec<u8>)> {
+fn canonical(bytes: &[u8], cutoff: Option<u32>) -> Vec<(u8, u8, u32, u64, u64, Vec<u8>)> {
     LogReader::parse(bytes)
         .unwrap()
         .canonical()
@@ -332,6 +336,7 @@ fn canonical(bytes: &[u8], cutoff: Option<u32>) -> Vec<(u8, u8, u64, u64, Vec<u8
             (
                 r.kind(),
                 r.rflags(),
+                r.seq(),
                 r.icount(),
                 r.boundary_rip(),
                 r.payload().to_vec(),
@@ -377,13 +382,15 @@ fn linux_scripted_decisions_exhausted_fails_typed() {
                 r.svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
                 dh_vmm::SlotState::Faulted
             );
-            assert_eq!(
-                r.svc
-                    .run(Request::new(request(&lease, vec![], 1)))
-                    .await
-                    .unwrap_err()
-                    .code(),
-                tonic::Code::FailedPrecondition
+            let retry = r
+                .svc
+                .run(Request::new(request(&lease, script(false), 1)))
+                .await
+                .unwrap_err();
+            assert_eq!(retry.code(), tonic::Code::FailedPrecondition);
+            assert!(
+                retry.details().is_empty(),
+                "faulted lifecycle rejection must precede another script query"
             );
             assert_eq!(
                 r.svc
@@ -445,8 +452,8 @@ fn linux_scripted_decisions_unused_and_reset() {
         .await
         .unwrap();
         assert_eq!(done.end_state_hash, first.state_hash);
-        let second = run(&r, &lease, script(false)[3..].to_vec(), 5).await;
-        assert_eq!(second.feature_bytes, model(&script(false)));
+        let second = run(&r, &lease, script(true)[3..].to_vec(), 5).await;
+        assert_eq!(second.feature_bytes, model(&script(true)));
         let final_snapshot = seal(&r, &lease, &second).await;
         let secondlog = common::input_log_payload(&r.store, &final_snapshot.input_log_id).unwrap();
         assert_eq!(pad_count(&secondlog), 0);
@@ -468,6 +475,7 @@ fn linux_scripted_decisions_unused_and_reset() {
         let mut nine = script(false);
         nine.push(proto::DecisionScriptEntry { kind: 64, arg: 1 });
         let response = run(&r, &lease, nine, 8).await;
+        assert_eq!(response.feature_bytes, model(&script(false)));
         assert_eq!(response.decision_script_usage.unwrap().unused, 1);
         destroy(&r, lease).await;
         let lease = restore(&r, r.root.snapshot.clone().unwrap()).await;
@@ -476,15 +484,18 @@ fn linux_scripted_decisions_unused_and_reset() {
             .run(Request::new(proto::RunRequest {
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(1000)),
+                hard_icount_cap: 2_000_000_000,
                 decision_script: script(false),
                 ..Default::default()
             }))
             .await
             .unwrap()
             .into_inner();
+        assert_eq!(response.reason, i32::from(proto::StopReason::BudgetReached));
+        assert_eq!(response.icount - r.root.icount, 1000);
         assert_eq!(response.frames_elapsed, 0);
         assert_eq!(response.decision_script_usage.unwrap().unused, 8);
-        // A fresh restore has no suffix even after a separate no-query Run.
+        // A fresh restore starts empty; the preceding Run proves zero-query usage.
         destroy(&r, lease).await;
         let lease = restore(&r, r.root.snapshot.clone().unwrap()).await;
         start(&r, &lease).await;
@@ -517,7 +528,7 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
                 .unwrap()
                 .aux()
                 .filter(|r| r.seq() < cut && matches!(r.body(), RecordBody::EpochHash { .. }))
-                .map(|r| (r.icount(), r.boundary_rip(), r.payload().to_vec()))
+                .map(|r| (r.seq(), r.icount(), r.boundary_rip(), r.payload().to_vec()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(epochs(&a.log, ca), epochs(&b.log, cb));
@@ -553,7 +564,8 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
             destroy(&r, lease).await;
         }
         assert_eq!(prefixes[0], prefixes[1]);
-        assert_ne!(finals[0], finals[1]);
+        assert_ne!(finals[0].0, finals[1].0);
+        assert_ne!(finals[0].1, finals[1].1);
     });
 }
 #[test]
@@ -590,9 +602,18 @@ fn linux_scripted_decisions_fork_starts_empty() {
             .children;
         let child = children.remove(0);
         let result = r.svc.run(Request::new(request(&child, vec![], 1))).await;
+        let child_state = r.svc.slot_manager().slot_info(child.slot_id).unwrap().state;
+        let parent_state = r
+            .svc
+            .slot_manager()
+            .slot_info(parent.slot_id)
+            .unwrap()
+            .state;
         // Destroy the child before the frozen parent even if the expected fault is absent.
         destroy(&r, child).await;
         destroy(&r, parent).await;
+        assert_eq!(child_state, dh_vmm::SlotState::Faulted);
+        assert_eq!(parent_state, dh_vmm::SlotState::Frozen);
         exhausted(result.unwrap_err(), 0, 0);
     });
 }
@@ -628,24 +649,43 @@ fn linux_scripted_decisions_frame_capture_error_before_first_frame() {
             }
         }
         assert_eq!(errors, 1);
+        assert_eq!(
+            r.svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
+            dh_vmm::SlotState::Faulted
+        );
+        let retry = r
+            .svc
+            .run(Request::new(request(&lease, script(false), 1)))
+            .await
+            .unwrap_err();
+        assert_eq!(retry.code(), tonic::Code::FailedPrecondition);
         destroy(&r, lease).await;
     });
 }
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn atomic_json(name: &str, value: &Value) {
+fn atomic_json(name: &str, value: &Value) -> std::io::Result<()> {
     let dir = common::scripted_workspace_path("target/scripted-decisions-evidence");
-    std::fs::create_dir_all(&dir).unwrap();
-    let temp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&temp, serde_json::to_vec_pretty(value).unwrap()).unwrap();
-    std::fs::rename(temp, dir.join(name)).unwrap();
+    std::fs::create_dir_all(&dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer_pretty(temp.as_file_mut(), value)?;
+    temp.persist(dir.join(name)).map_err(|error| error.error)?;
+    Ok(())
 }
 #[test]
 #[ignore = "requires pinned plain Linux fixture and Intel KVM"]
 fn linux_scripted_decisions_dhilog_replays_20x() {
     // Preserve sanitized failure evidence even when setup or an assertion panics.
     let result = std::panic::catch_unwind(|| {
+        let dir = common::scripted_workspace_path("target/scripted-decisions-evidence");
+        for name in ["evidence.json", "failure.json", "fixture.json"] {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => panic!("could not reset scripted replay evidence"),
+            }
+        }
         let Some((r, rt)) = setup() else {
             return;
         };
@@ -655,14 +695,17 @@ fn linux_scripted_decisions_dhilog_replays_20x() {
                 for ordinal in 1..=20 {let done=verify(&r,r.root.snapshot.clone().unwrap(),&recording).await;replays.push(json!({"ordinal":ordinal,"observed_hash":hex(&done.end_state_hash.unwrap().hash),"verify_done_end_icount":done.total_icount,"divergence":null}));}
                 recordings.push(json!({"script_id":id,"log_id":hex(&recording.snapshot.input_log_id),"recording_hash":hex(&recording.run.state_hash.unwrap().hash),"end_icount":LogReader::parse(&recording.log).unwrap().header().end_icount,"query_names":recording.names,"inject_tuple_equality":"engine_enforced","replays":replays}));
             }
-            atomic_json("evidence.json",&json!({"schema_version":1,"sdk_revision":r.metadata["sdk_revision"],"artifacts":r.metadata["artifacts"],"root_snapshot_id":hex(&r.root.snapshot.unwrap().hash),"scripts":{"A":script(false).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>(),"B":script(true).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>()},"reserved_cores":r.cores,"capabilities":{"kvm_rw":true,"dirty_ring":true,"retired_counter":true},"recordings":recordings}));
+            atomic_json("fixture.json",&r.metadata).unwrap();
+            atomic_json("evidence.json",&json!({"schema_version":1,"sdk_revision":r.metadata["sdk_revision"],"artifacts":r.metadata["artifacts"],"root_snapshot_id":hex(&r.root.snapshot.unwrap().hash),"scripts":{"A":script(false).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>(),"B":script(true).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>()},"reserved_cores":r.cores,"capabilities":{"kvm_rw":true,"dirty_ring":true,"retired_counter":true},"recordings":recordings})).unwrap();
         });
     });
     if let Err(error) = result {
-        atomic_json(
+        if atomic_json(
             "failure.json",
             &json!({"schema_version":1,"gate":"linux_scripted_decisions_dhilog_replays_20x","result":"failed"}),
-        );
+        ).is_err() {
+            eprintln!("could not write sanitized scripted replay failure evidence");
+        }
         std::panic::resume_unwind(error);
     }
 }

@@ -1239,9 +1239,18 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
             std::env::var("DH_SCRIPTED_FIXTURE_DIR")
                 .map_err(|_| "DH_SCRIPTED_FIXTURE_DIR required")?,
         );
+        // Own immutable copies before validating provenance. A concurrent
+        // fixture builder may replace its published files after this point.
+        let cache = TempDir::new().map_err(|_| "private fixture cache")?;
+        let staged = cache.path().join("fixture-inputs");
+        std::fs::create_dir(&staged).map_err(|_| "private fixture staging directory")?;
+        for name in ["bzImage", "initramfs.cpio", "fixture.json"] {
+            std::fs::copy(fixture.join(name), staged.join(name))
+                .map_err(|_| "copy fixture into private staging directory")?;
+        }
         let output = std::process::Command::new("python3")
             .arg(scripted_workspace_root().join("ci/check-scripted-decisions-fixture.py"))
-            .arg(&fixture)
+            .arg(&staged)
             .output()
             .map_err(|_| "fixture validator unavailable")?;
         if !output.status.success() {
@@ -1249,9 +1258,9 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         }
         let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
             .map_err(|_| "invalid fixture validator output")?;
-        Ok::<_, String>((cores, cpuid, fixture, metadata))
+        Ok::<_, String>((cores, cpuid, cache, staged, metadata))
     })();
-    let (cores, cpuid, fixture, metadata) = match preflight {
+    let (cores, cpuid, cache, fixture, metadata) = match preflight {
         Ok(p) => p,
         Err(e) if std::env::var("DH_SCRIPTED_ALLOW_SKIP").as_deref() == Ok("1") => {
             eprintln!("explicit developer skip: {e}");
@@ -1259,7 +1268,6 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         }
         Err(e) => return Err(e),
     };
-    let cache = TempDir::new().map_err(|_| "image cache directory")?;
     let kernel = ensure_cache_entry(&fixture.join("bzImage"), cache.path())?;
     let initramfs = ensure_cache_entry(&fixture.join("initramfs.cpio"), cache.path())?;
     let basefile = cache.path().join("base-image");
@@ -1334,11 +1342,17 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
                 .await
                 .map_err(|e| format!("Ready wait: {e}"))?
                 .into_inner();
+            if run.icount <= retired || run.icount > 10_000_000_000 {
+                return Err("Ready wait made no progress within its instruction budget".into());
+            }
             retired = run.icount;
             if run.reason != i32::from(proto::StopReason::NextSdkEvent) {
                 return Err("Ready wait stopped before Ready".into());
             }
             let event = run.sdk_event.ok_or("missing Ready payload")?;
+            if event.stream != detguest_wire::record::EventKind::Ready as u32 {
+                return Err("Ready wait returned a different event kind".into());
+            }
             if event.payload.len() < 16 {
                 return Err("short Ready payload".into());
             }
@@ -1400,6 +1414,22 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         svc.destroy_vm(Request::new(proto::DestroyVmRequest { lease: Some(lease) }))
             .await
             .map_err(|e| format!("destroy root: {e}"))?;
+        if root
+            .snapshot
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.hash.len() != 32)
+            || root
+                .state_hash
+                .as_ref()
+                .is_none_or(|state| state.hash.len() != 32)
+            || root.machine_config_hash
+                != config
+                    .config_hash()
+                    .map_err(|_| "fixture config hash")?
+                    .to_vec()
+        {
+            return Err("sealed root metadata missing or mismatched".into());
+        }
         Ok::<_, String>(root)
     })?;
     Ok(Some(ScriptedLinuxReady {
@@ -1407,7 +1437,7 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         store,
         root,
         metadata,
-        cores,
+        cores: cores[..2].to_vec(),
         _store_rt: store_rt,
         _store_handle: store_handle,
         _store_dir: store_dir,

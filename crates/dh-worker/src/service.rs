@@ -1214,7 +1214,7 @@ fn possible_orphan_warning(signature: PossibleOrphanSlots) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "WARN: possible orphaned slots after NoFreeSlot: shared_icount={} slots=[{slots}]; advisory signature may also be legitimate same-boundary fan-out; leak_class=rom-operator-bridge-72o",
+        "WARN: possible orphaned slots after NoFreeSlot: shared_icount={} slots=[{slots}]; advisory signature may also be legitimate same-boundary fan-out",
         signature.shared_icount
     )
 }
@@ -1738,6 +1738,18 @@ impl Drop for FrameStreamThreadGuard {
     fn drop(&mut self) {
         self.0.frame_stream_thread_finished();
     }
+}
+
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn frame_capture_response_stream(
+    frames: tokio::sync::mpsc::Receiver<Result<proto::FrameCaptureEvent, Status>>,
+    decision_error: tokio::sync::oneshot::Receiver<Status>,
+) -> ResponseStream<proto::FrameCaptureEvent> {
+    use tokio_stream::StreamExt;
+    let terminal = tokio_stream::once(decision_error)
+        .then(|receiver| async move { receiver.await.ok().map(Err) })
+        .filter_map(|event| event);
+    Box::pin(tokio_stream::wrappers::ReceiverStream::new(frames).chain(terminal))
 }
 
 /// Bounded terminal delivery (dual-review finding I1): when the watchdog
@@ -2975,10 +2987,10 @@ fn service_exit_with_detchannel(
                         ));
                     }
                 };
-                if ctx.log_fault().is_some() {
-                    return Err(dh_vmm::boundary::BoundaryError::Exit(
-                        "detchannel log failure".into(),
-                    ));
+                if let Some(error) = ctx.log_fault() {
+                    return Err(dh_vmm::boundary::BoundaryError::Exit(format!(
+                        "log fault: {error:?}"
+                    )));
                 }
                 if host.host().metrics.any_anomaly() {
                     return Err(dh_vmm::boundary::BoundaryError::Exit(
@@ -3678,6 +3690,34 @@ fn capture_epoch_bisection_checkpoint(
 /// capture-neutral: chain links stay on the epoch grid plus the final
 /// stop, exactly as a plain Run.
 #[cfg(target_arch = "x86_64")]
+fn take_recording_decision_failure(
+    bus: &mut dh_devices::MmioBus,
+    error: &dh_vmm::runctl::RunError,
+    start_segment_icount: u64,
+    start_cumulative_icount: u64,
+) -> Option<crate::scripted_decisions::DecisionScriptError> {
+    use dh_vmm::{boundary::BoundaryError, inject::InjectError, runctl::RunError};
+    let boundary = match error {
+        RunError::Boundary(error) | RunError::Inject(InjectError::Boundary(error)) => Some(error),
+        _ => None,
+    };
+    let host = runtime_detchannel_mut(bus)?.host_mut();
+    if let Some(BoundaryError::InjectIoShape { icount, .. }) = boundary {
+        host.with_inject_plan_mut(|p| {
+            p.latch_query_invalid(crate::scripted_decisions::InjectInContext {
+                segment_icount: *icount,
+                cumulative_icount: cumulative_event_icount(
+                    start_segment_icount,
+                    start_cumulative_icount,
+                    *icount,
+                ),
+            })
+        });
+    }
+    host.with_inject_plan_mut(|p| p.take_failure())
+}
+
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn drive_recorded_run<F>(
     runtime: &mut SlotRuntime,
@@ -3773,16 +3813,23 @@ where
         .enabled
         .then(|| runtime.machine_config.clone());
     let mut checkpoint_anchor_icount = runtime.bisection_checkpoint_anchor_icount;
+    if runtime.counter.is_none() {
+        return Err(Status::failed_precondition(
+            "slot actor has no InstRetired counter",
+        ));
+    }
+    if runtime.log.is_none() {
+        return Err(Status::failed_precondition(
+            "slot has no active DHILOG segment",
+        ));
+    }
     manager
         .mark_running(lease, lease_now_ms())
         .map_err(slot_error_to_status)?;
     runtime.thread = RuntimeThreadState::Running { tid };
     runtime.clear_pause_request();
     let pause = runtime.pause_flag();
-    let counter = runtime
-        .counter
-        .as_ref()
-        .ok_or_else(|| Status::failed_precondition("slot actor has no InstRetired counter"))?;
+    let counter = runtime.counter.as_ref().expect("validated run counter");
 
     // Open the live-injection window (M3) before the bus moves into the
     // rail: the frame-scheduled-IRQ preconditions need the bus, and the
@@ -3813,10 +3860,7 @@ where
     }
 
     let mut goal = || false;
-    let log = runtime
-        .log
-        .take()
-        .ok_or_else(|| Status::failed_precondition("slot has no active DHILOG segment"))?;
+    let log = runtime.log.take().expect("validated active log");
     let bus = std::mem::take(&mut runtime.bus);
     let lapic = std::mem::take(&mut runtime.lapic);
     let entropy = std::mem::replace(
@@ -4162,8 +4206,12 @@ where
         Err(e) => {
             runtime.thread = RuntimeThreadState::Faulted(e.to_string());
             let _ = manager.mark_faulted(lease.slot_id);
-            let failure = runtime_detchannel_mut(&mut runtime.bus)
-                .and_then(|d| d.host_mut().with_inject_plan_mut(|p| p.take_failure()));
+            let failure = take_recording_decision_failure(
+                &mut runtime.bus,
+                &e,
+                start_segment_icount,
+                start_cumulative_icount,
+            );
             Err(match failure {
                 Some(failure) => crate::scripted_decisions::error_to_status(failure, lease.slot_id),
                 None => run_error_to_status(e),
@@ -5615,6 +5663,7 @@ impl HypervisorWorker for WorkerService {
             };
 
             let (tx, rx) = tokio::sync::mpsc::channel(FRAME_STREAM_CHANNEL_CAPACITY);
+            let (decision_error_tx, decision_error_rx) = tokio::sync::oneshot::channel();
             let thread_metrics = metrics.clone();
             let spawn = std::thread::Builder::new()
                 .name(format!("dh-frames-{}", lease.slot_id))
@@ -5708,17 +5757,30 @@ impl HypervisorWorker for WorkerService {
                         }),
                         Err(e) => Err(e),
                     };
-                    let _ = send_terminal_frame_event(&tx, terminal, FRAME_STREAM_STALL_WATCHDOG);
+                    match terminal {
+                        Err(error) => {
+                            // A slow reader must still receive the fault after
+                            // queued frames, without keeping this producer alive.
+                            let _ = decision_error_tx.send(error);
+                        }
+                        terminal => {
+                            let _ = send_terminal_frame_event(
+                                &tx,
+                                terminal,
+                                FRAME_STREAM_STALL_WATCHDOG,
+                            );
+                        }
+                    }
                 });
             if let Err(e) = spawn {
                 return Err(Status::internal(format!(
                     "start RunWithFrameCapture thread: {e}"
                 )));
             }
-            let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-            Ok(Response::new(
-                Box::pin(stream) as Self::RunWithFrameCaptureStream
-            ))
+            Ok(Response::new(frame_capture_response_stream(
+                rx,
+                decision_error_rx,
+            )))
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
@@ -5785,6 +5847,41 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     use crate::runtime::{SlotActor, SlotPosition, SlotRuntime};
     use dh_proto::v1::hypervisor_worker_server::HypervisorWorker;
+
+    #[tokio::test]
+    async fn scripted_terminal_error_survives_full_frame_queue() {
+        use tokio_stream::StreamExt;
+        let scripted = crate::scripted_decisions::error_to_status(
+            crate::scripted_decisions::DecisionScriptError::Exhausted {
+                total: 0,
+                consumed: 0,
+                context: Default::default(),
+                entry_index: 0,
+            },
+            0,
+        );
+        for expected in [scripted, Status::data_loss("synthetic log failure")] {
+            let (frames_tx, frames_rx) = tokio::sync::mpsc::channel(1);
+            frames_tx
+                .try_send(Ok(proto::FrameCaptureEvent {
+                    msg: Some(proto::frame_capture_event::Msg::Frame(
+                        proto::CapturedFrame::default(),
+                    )),
+                }))
+                .unwrap();
+            let (terminal_tx, terminal_rx) = tokio::sync::oneshot::channel();
+            let code = expected.code();
+            let details = expected.details().to_vec();
+            terminal_tx.send(expected).unwrap();
+            drop(frames_tx);
+            let mut stream = frame_capture_response_stream(frames_rx, terminal_rx);
+            assert!(stream.next().await.unwrap().is_ok());
+            let error = stream.next().await.unwrap().unwrap_err();
+            assert_eq!(error.code(), code);
+            assert_eq!(error.details(), details);
+            assert!(stream.next().await.is_none());
+        }
+    }
 
     /// Host-level coverage of the frame-stream hook state machine —
     /// where the watchdog/cancel/terminal-delivery logic lives, and the
@@ -5983,6 +6080,7 @@ mod tests {
                 )),
             )
             .unwrap();
+        install_test_script(&mut rail, entries);
         for (port, value) in [
             (detguest_wire::ports::PORT_INIT_LO, base as u32),
             (
@@ -5998,7 +6096,6 @@ mod tests {
             )
             .unwrap();
         }
-        install_test_script(&mut rail, entries);
         rail
     }
     #[cfg(target_arch = "x86_64")]
@@ -6147,6 +6244,11 @@ mod tests {
         assert!(scripted_in(&mut rail, &mut bytes).is_err());
         assert_eq!(bytes, [0xa5; 4]);
         assert_eq!(scripted_usage(&mut rail).consumed, 0);
+        assert!(runtime_detchannel_mut(&mut rail.bus)
+            .unwrap()
+            .host_mut()
+            .with_inject_plan_mut(|plan| plan.take_failure())
+            .is_none());
     }
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -6179,6 +6281,45 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes), u32::MAX);
         assert_eq!(scripted_usage(&mut rail).consumed, 1);
     }
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn raw_inject_shape_failure_retains_typed_status_and_counts() {
+        for wrapped in [false, true] {
+            let mut rail = scripted_service_test_rail(&[(64, 0); 3]);
+            for seq in 1..=3 {
+                publish_scripted_query(&mut rail, seq);
+                scripted_in(&mut rail, &mut [0; 4]).unwrap();
+            }
+            let error = dh_vmm::boundary::BoundaryError::InjectIoShape {
+                icount: 20,
+                size: 1,
+                count: 4,
+            };
+            let error = if wrapped {
+                dh_vmm::runctl::RunError::Inject(dh_vmm::inject::InjectError::Boundary(error))
+            } else {
+                dh_vmm::runctl::RunError::Boundary(error)
+            };
+            let before = rail.log.record_count();
+            let failure = take_recording_decision_failure(&mut rail.bus, &error, 0, 100).unwrap();
+            let status = crate::scripted_decisions::error_to_status(failure, 0);
+            assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            let detail = runtime_status_detail(&status);
+            assert_eq!(detail.code, "DECISION_QUERY_INVALID");
+            let failure = detail.decision_script_failure.unwrap();
+            assert_eq!(
+                (
+                    detail.icount,
+                    failure.segment_icount,
+                    failure.consumed,
+                    failure.entry_index
+                ),
+                (120, 20, 3, Some(3))
+            );
+            assert_eq!(rail.log.record_count(), before);
+        }
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn checked_inject_log_failure_never_completes_io() {
@@ -7924,7 +8065,7 @@ mod tests {
 
     #[test]
     fn possible_orphan_warning_emits_once_without_tokens_and_preserves_status() {
-        let (manager, leases) = full_paused_manager(&[641_343_512; 3]);
+        let (manager, leases) = full_paused_manager(&[42; 3]);
         let mut warnings = Vec::new();
         let status =
             allocation_error_to_status_with_sink(&manager, SlotError::NoFreeSlot, |line| {
@@ -7935,13 +8076,12 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         let warning = &warnings[0];
         assert!(warning.contains("WARN: possible orphaned slots"));
-        assert!(warning.contains("shared_icount=641343512"));
+        assert!(warning.contains("shared_icount=42"));
         assert!(warning.contains("slot_id=0"));
         assert!(warning.contains("slot_id=1"));
         assert!(warning.contains("slot_id=2"));
         assert!(warning.contains(&lowercase_hex(&[0xB7; 32])));
         assert!(warning.contains("base_snapshot_id=none"));
-        assert!(warning.contains("rom-operator-bridge-72o"));
         for lease in leases {
             assert!(!warning.contains(&lowercase_hex(&lease.token)));
         }
@@ -10622,6 +10762,10 @@ mod tests {
             .unwrap();
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
         assert_eq!(
+            runtime_status_detail(&status).code,
+            "DECISION_SCRIPT_INVALID"
+        );
+        assert_eq!(
             svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
             dh_vmm::SlotState::Paused
         );
@@ -10674,6 +10818,25 @@ mod tests {
         assert_eq!(usage, Some(Default::default()));
     }
     #[cfg(target_arch = "x86_64")]
+    fn assert_scripted_answer(svc: &WorkerService, lease: &proto::Lease) {
+        svc.runtime_table()
+            .with(lease.slot_id, |actor| {
+                actor.with_runtime_mut(|runtime| {
+                    let channel = runtime_detchannel_mut(&mut runtime.bus).unwrap();
+                    let mut answer = [0; 4];
+                    channel
+                        .host()
+                        .channel()
+                        .unwrap()
+                        .read_region("framebuffer", 0, &mut answer)
+                        .unwrap();
+                    assert_eq!(answer, 64u32.to_le_bytes());
+                })
+            })
+            .unwrap()
+            .unwrap();
+    }
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn run_script_no_detchannel_rejected_before_running() {
         if !scripted_runtime_tests_available() {
@@ -10686,6 +10849,7 @@ mod tests {
             WorkerService::new(test_config_with_resources(1, cache.path().into(), None)).unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let lease = scripted_create(&svc, service_machine_config(base, kernel)).await;
+            let before = svc.slot_manager().slot_info(lease.slot_id).unwrap().icount;
             let status = svc
                 .run(Request::new(proto::RunRequest {
                     lease: Some(lease.clone()),
@@ -10696,6 +10860,11 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(svc.runtime_table().occupied_count(), 1);
+            assert_eq!(
+                svc.slot_manager().slot_info(lease.slot_id).unwrap().icount,
+                before
+            );
             assert_eq!(
                 runtime_status_detail(&status).code,
                 "DECISION_SCRIPT_NO_DETCHANNEL"
@@ -10727,6 +10896,17 @@ mod tests {
                 runtime_status_detail(&status).code,
                 "DECISION_SCRIPT_EXHAUSTED"
             );
+            assert_eq!(
+                runtime_status_detail(&status)
+                    .decision_script_failure
+                    .unwrap()
+                    .entry_index,
+                Some(0)
+            );
+            assert_eq!(
+                svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
+                dh_vmm::SlotState::Faulted
+            );
             assert_script_cleared(&svc, &lease);
         });
     }
@@ -10756,28 +10936,89 @@ mod tests {
             let actor_manager = svc.slot_manager().clone();
             let metrics = svc.inner.metrics.clone();
             let result = with_runtime_mut(svc.inner.runtimes.as_ref(), lease.slot_id, move |r| {
-                drive_recorded_run(
-                    r,
-                    &actor_manager,
-                    &metrics,
-                    BisectionCheckpointConfig { enabled: true },
-                    None,
-                    &domain,
-                    RunUntil {
-                        ..until_from_run_request(&proto::RunRequest {
-                            until: Some(proto::run_request::Until::IcountBudget(10)),
-                            ..Default::default()
-                        })
+                let call = |r: &mut SlotRuntime| {
+                    drive_recorded_run(
+                        r,
+                        &actor_manager,
+                        &metrics,
+                        BisectionCheckpointConfig { enabled: true },
+                        None,
+                        &domain,
+                        RunUntil {
+                            ..until_from_run_request(&proto::RunRequest {
+                                until: Some(proto::run_request::Until::IcountBudget(10)),
+                                ..Default::default()
+                            })
+                            .unwrap()
+                        },
+                        None,
+                        None::<fn(proto::CapturedFrame) -> dh_vmm::runctl::FrameSinkFlow>,
+                        None,
+                        crate::scripted_decisions::validate(&scripted_pair()).unwrap(),
+                    )
+                };
+                let setup_error = call(r);
+                assert!(matches!(r.thread, RuntimeThreadState::Parked));
+                assert_eq!(
+                    actor_manager.slot_info(domain.slot_id).unwrap().state,
+                    dh_vmm::SlotState::Paused
+                );
+                assert_eq!(
+                    runtime_detchannel_mut(&mut r.bus)
                         .unwrap()
-                    },
-                    None,
-                    None::<fn(proto::CapturedFrame) -> dh_vmm::runctl::FrameSinkFlow>,
-                    None,
-                    crate::scripted_decisions::validate(&scripted_pair()).unwrap(),
-                )
+                        .host_mut()
+                        .with_inject_plan_mut(|p| p.usage()),
+                    Default::default()
+                );
+                r.machine_config.hash_epochs = dh_vmm::config::HashEpochs::EpochsOn;
+                for missing_counter in [true, false] {
+                    let counter = if missing_counter {
+                        r.counter.take()
+                    } else {
+                        None
+                    };
+                    let log = if missing_counter { None } else { r.log.take() };
+                    let error = call(r).unwrap_err();
+                    assert_eq!(error.code(), Code::FailedPrecondition);
+                    assert_eq!(
+                        error.message(),
+                        if missing_counter {
+                            "slot actor has no InstRetired counter"
+                        } else {
+                            "slot has no active DHILOG segment"
+                        }
+                    );
+                    assert!(matches!(r.thread, RuntimeThreadState::Parked));
+                    assert_eq!(
+                        actor_manager.slot_info(domain.slot_id).unwrap().state,
+                        dh_vmm::SlotState::Paused
+                    );
+                    assert_eq!(
+                        runtime_detchannel_mut(&mut r.bus)
+                            .unwrap()
+                            .host_mut()
+                            .with_inject_plan_mut(|p| p.usage()),
+                        Default::default()
+                    );
+                    if missing_counter {
+                        r.counter = counter;
+                    } else {
+                        r.log = log;
+                    }
+                }
+                setup_error
             })
             .unwrap();
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert_eq!(
+                error.message(),
+                "bisection checkpoint recording requires hash_epochs=EPOCHS_ON"
+            );
+            assert_eq!(
+                svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
+                dh_vmm::SlotState::Paused
+            );
             assert_script_cleared(&svc, &lease);
             svc.runtime_table()
                 .with(lease.slot_id, |actor| {
@@ -10796,7 +11037,14 @@ mod tests {
                     capture: Some(capture_fixture_spec(2)),
                 }))
                 .await;
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(error.message().contains("layout_version"));
+            assert_eq!(
+                svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
+                dh_vmm::SlotState::Paused
+            );
+            assert_scripted_answer(&svc, &lease);
             assert_script_cleared(&svc, &lease);
             let result = svc
                 .run(Request::new(proto::RunRequest {
@@ -10887,6 +11135,52 @@ mod tests {
     }
     #[cfg(target_arch = "x86_64")]
     #[test]
+    fn scripted_stream_rejects_batched_inject() {
+        if !scripted_runtime_tests_available() {
+            return;
+        }
+        for command in [b"batch".as_slice(), b"count".as_slice()] {
+            let cache = tempfile::TempDir::new().unwrap();
+            let base = write_cache_blob(cache.path(), &[0; 4096]);
+            let kernel = write_cache_blob(cache.path(), nanokernel::scripted_capture_fixture_elf());
+            let mut config = capture_fixture_machine_config(base, kernel);
+            if let Some(proto::BootSpec {
+                kind: Some(proto::boot_spec::Kind::Elf(elf)),
+            }) = &mut config.boot
+            {
+                elf.cmdline = command.to_vec();
+            }
+            let svc = WorkerService::new(test_config_with_resources(1, cache.path().into(), None))
+                .unwrap();
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let lease = scripted_create(&svc, config).await;
+                let (frames, result) = scripted_stream(&svc, lease.clone(), scripted_pair()).await;
+                assert!(frames.is_empty());
+                let status = result.unwrap_err();
+                assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+                let detail = runtime_status_detail(&status);
+                assert_eq!(detail.code, "DECISION_QUERY_INVALID");
+                let failure = detail.decision_script_failure.unwrap();
+                assert_eq!(
+                    (
+                        failure.reason,
+                        failure.entry_index,
+                        failure.total,
+                        failure.consumed
+                    ),
+                    (2, Some(0), 2, 0)
+                );
+                assert_eq!(
+                    svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
+                    dh_vmm::SlotState::Faulted
+                );
+                assert_script_cleared(&svc, &lease);
+            });
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn scripted_stream_nonempty_usage_and_consumption() {
         if !scripted_runtime_tests_available() {
             return;
@@ -10897,17 +11191,75 @@ mod tests {
         let svc =
             WorkerService::new(test_config_with_resources(1, cache.path().into(), None)).unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
-            let lease=scripted_create(&svc,capture_fixture_machine_config(base,kernel)).await;
-            let (frames,result)=scripted_stream(&svc,lease.clone(),scripted_pair()).await;let done=result.unwrap();assert_eq!(frames.len(),1);
-            assert_eq!(done.decision_script_usage,Some(proto::DecisionScriptUsage{total:2,consumed:1,unused:1}));
-            let answer=svc.read_guest_memory(Request::new(proto::ReadGuestMemoryRequest{lease:Some(lease.clone()),ranges:vec![],region_ranges:vec![proto::RegionRange{region:"framebuffer".into(),layout_version:1,offset:0,len:4}]})).await.unwrap().into_inner();assert_eq!(answer.chunks,vec![64u32.to_le_bytes().to_vec()]);
-            let snap=svc.take_snapshot(Request::new(proto::TakeSnapshotRequest{lease:Some(lease.clone()),seal_input_log:Some(true),capture:None})).await.unwrap().into_inner();
-            let bytes=stored_input_log_payload(&svc,snap.input_log_id);
-            let reader=dh_inputlog::reader::LogReader::parse(&bytes).unwrap();
-            assert_eq!(reader.canonical().filter(|r|matches!(r.body(),dh_inputlog::reader::RecordBody::DevEvent{device_id,event_type,data} if device_id==dh_devices::detchannel::DEVICE_ID_DETCHANNEL && event_type==dh_inputlog::dhilog::EVENT_PIO_ANSWER && data[..2]==detguest_wire::ports::PORT_INJECT.to_le_bytes())).count(),1);
-            svc.destroy_vm(Request::new(proto::DestroyVmRequest{lease:Some(lease)})).await.unwrap();
-            let kernel=write_cache_blob(cache.path(),nanokernel::capture_fixture_elf());let lease=scripted_create(&svc,capture_fixture_machine_config(base,kernel)).await;
-            let (_,result)=scripted_stream(&svc,lease,scripted_pair()).await;assert_eq!(result.unwrap().decision_script_usage,Some(proto::DecisionScriptUsage{total:2,consumed:0,unused:2}));
+            let lease = scripted_create(&svc, capture_fixture_machine_config(base, kernel)).await;
+            let (frames, result) = scripted_stream(&svc, lease.clone(), scripted_pair()).await;
+            let done = result.unwrap();
+            assert_eq!(frames.len(), 1);
+            assert_eq!(
+                done.decision_script_usage,
+                Some(proto::DecisionScriptUsage {
+                    total: 2,
+                    consumed: 1,
+                    unused: 1
+                })
+            );
+            let answer = svc
+                .read_guest_memory(Request::new(proto::ReadGuestMemoryRequest {
+                    lease: Some(lease.clone()),
+                    ranges: vec![],
+                    region_ranges: vec![proto::RegionRange {
+                        region: "framebuffer".into(),
+                        layout_version: 1,
+                        offset: 0,
+                        len: 4,
+                    }],
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            assert_eq!(answer.chunks, vec![64u32.to_le_bytes().to_vec()]);
+            let snap = svc
+                .take_snapshot(Request::new(proto::TakeSnapshotRequest {
+                    lease: Some(lease.clone()),
+                    seal_input_log: Some(true),
+                    capture: None,
+                }))
+                .await
+                .unwrap()
+                .into_inner();
+            let bytes = stored_input_log_payload(&svc, snap.input_log_id);
+            let reader = dh_inputlog::reader::LogReader::parse(&bytes).unwrap();
+            let answers = reader
+                .canonical()
+                .filter_map(|record| match record.body() {
+                    dh_inputlog::reader::RecordBody::DevEvent {
+                        device_id,
+                        event_type,
+                        data,
+                    } if device_id == dh_devices::detchannel::DEVICE_ID_DETCHANNEL
+                        && event_type == dh_inputlog::dhilog::EVENT_PIO_ANSWER
+                        && data[..2] == detguest_wire::ports::PORT_INJECT.to_le_bytes() =>
+                    {
+                        Some(data[4..8].to_vec())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(answers, vec![64u32.to_le_bytes().to_vec()]);
+            svc.destroy_vm(Request::new(proto::DestroyVmRequest { lease: Some(lease) }))
+                .await
+                .unwrap();
+            let kernel = write_cache_blob(cache.path(), nanokernel::capture_fixture_elf());
+            let lease = scripted_create(&svc, capture_fixture_machine_config(base, kernel)).await;
+            let (_, result) = scripted_stream(&svc, lease, scripted_pair()).await;
+            assert_eq!(
+                result.unwrap().decision_script_usage,
+                Some(proto::DecisionScriptUsage {
+                    total: 2,
+                    consumed: 0,
+                    unused: 2
+                })
+            );
         });
     }
     #[cfg(target_arch = "x86_64")]
@@ -10934,6 +11286,9 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(status.code(), tonic::Code::FailedPrecondition);
+            assert!(status.message().contains("layout_version"));
+            assert_scripted_answer(&svc, &lease);
+            assert_script_cleared(&svc, &lease);
             let info = svc.slot_manager().slot_info(lease.slot_id).unwrap();
             assert_eq!(info.state, dh_vmm::SlotState::Paused);
             svc.inject_inputs(Request::new(proto::InjectInputsRequest {
@@ -11008,7 +11363,11 @@ mod tests {
             let lease = scripted_create(&svc, bad).await;
             let (frames, result) = scripted_stream(&svc, lease.clone(), scripted_pair()).await;
             assert!(frames.is_empty());
-            assert_eq!(result.unwrap_err().code(), tonic::Code::DataLoss);
+            let status = result.unwrap_err();
+            assert_eq!(status.code(), tonic::Code::DataLoss);
+            assert!(status.message().contains("frame capture:"));
+            assert_scripted_answer(&svc, &lease);
+            assert_script_cleared(&svc, &lease);
             assert_eq!(
                 svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
                 dh_vmm::SlotState::Faulted

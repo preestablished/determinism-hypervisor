@@ -370,6 +370,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn decision_script_wire_tags_and_reasons_are_stable() {
+        use prost::Message;
+        use v1::decision_script_failure::Reason;
+        for (reason, number) in [
+            (Reason::DecisionScriptFailureReasonUnspecified, 0),
+            (Reason::DecisionScriptFailureReasonExhausted, 1),
+            (Reason::DecisionScriptFailureReasonQueryInvalid, 2),
+            (Reason::DecisionScriptFailureReasonInvalid, 3),
+            (Reason::DecisionScriptFailureReasonNoDetchannel, 4),
+            (Reason::DecisionScriptFailureReasonTooLong, 5),
+        ] {
+            assert_eq!(i32::from(reason), number);
+        }
+        let entry = v1::DecisionScriptEntry { kind: 64, arg: 1 };
+        let run = v1::RunRequest {
+            decision_script: vec![entry],
+            ..Default::default()
+        };
+        assert_eq!(run.encode_to_vec(), [0x4a, 4, 8, 64, 16, 1]);
+        let stream = v1::RunWithFrameCaptureRequest {
+            decision_script: vec![entry],
+            ..Default::default()
+        };
+        assert_eq!(stream.encode_to_vec(), [0x2a, 4, 8, 64, 16, 1]);
+        let response = v1::RunResponse {
+            decision_script_usage: Some(v1::DecisionScriptUsage {
+                total: 1,
+                consumed: 1,
+                unused: 0,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(response.encode_to_vec(), [0x52, 4, 8, 1, 16, 1]);
+        let detail = v1::ErrorDetail {
+            decision_script_failure: Some(v1::DecisionScriptFailure {
+                reason: i32::from(Reason::DecisionScriptFailureReasonExhausted),
+                entry_index: Some(0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(detail.encode_to_vec(), [0x22, 4, 8, 1, 16, 0]);
+    }
+
     /// Codegen skeleton end-to-end pin (bead v8p): prost message round-trip
     /// plus existence of both generated service halves.
     #[test]

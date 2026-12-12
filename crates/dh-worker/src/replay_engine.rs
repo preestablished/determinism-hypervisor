@@ -179,12 +179,17 @@ impl ReplayInjectPlanError {
                 what: "pio_answer_missing",
                 at_icount,
                 expected: [0; 32],
-                got: u32_hash(
-                    occurrence
-                        ^ iseq.unwrap_or_default()
-                        ^ name_id.unwrap_or_default()
-                        ^ u32::from(name.is_some()),
-                ),
+                got: {
+                    let mut detail = [0; 32];
+                    detail[..4].copy_from_slice(&occurrence.to_le_bytes());
+                    detail[4..8].copy_from_slice(&iseq.unwrap_or_default().to_le_bytes());
+                    detail[8..12].copy_from_slice(&name_id.unwrap_or_default().to_le_bytes());
+                    detail[12] = u8::from(iseq.is_some());
+                    detail[13] = u8::from(name_id.is_some());
+                    detail[14] = u8::from(name.is_some());
+                    detail[15] = 1;
+                    detail
+                },
             },
             ReplayInjectPlanError::PositionMismatch {
                 answer,
@@ -193,8 +198,8 @@ impl ReplayInjectPlanError {
             } => ReplayDiagnosticDivergence {
                 what: "pio_answer_position_mismatch",
                 at_icount: icount,
-                expected: u64_hash(answer.icount ^ answer.boundary_rip.rotate_left(17)),
-                got: u64_hash(icount ^ boundary_rip.rotate_left(17)),
+                expected: inject_position_bytes(answer.icount, answer.boundary_rip),
+                got: inject_position_bytes(icount, boundary_rip),
             },
             ReplayInjectPlanError::Mismatch { answer, got_value } => ReplayDiagnosticDivergence {
                 what: "pio_answer_mismatch",
@@ -363,7 +368,7 @@ where
 }
 
 fn decode_pio_answer(data: &[u8]) -> Option<(u16, u32)> {
-    if data.len() != 8 {
+    if data.len() != 8 || data[2..4] != [0, 0] {
         return None;
     }
     Some((
@@ -674,6 +679,7 @@ fn note_terminal_sdk_target_observed(observed_icount: &std::cell::Cell<Option<u6
 }
 
 fn terminal_sdk_recorded_end_hash_substitution_allowed(
+    has_inject: bool,
     tail: Option<&dh_vmm::runctl::SegmentOutcome>,
     observed_terminal_event_icount: Option<u64>,
     end_icount: u64,
@@ -682,7 +688,7 @@ fn terminal_sdk_recorded_end_hash_substitution_allowed(
     matches!(
         (tail, observed_terminal_event_icount),
         (Some(out), Some(observed_icount))
-            if expected_reason == StopReason::BudgetReached
+            if !has_inject && expected_reason == StopReason::BudgetReached
                 && out.reason == StopReason::GuestHalted
                 && (observed_icount..end_icount).contains(&out.boundary.icount)
     )
@@ -2145,19 +2151,11 @@ where
             .push_final_link(slot, &device_sections, header.end_icount, header.end_vns)
             .map_err(|e| ReplayError::Run(format!("{e:?}")))?;
     }
-    let live_icount = counter
-        .read()
-        .map_err(|e| ReplayError::Run(format!("{e:?}")))?;
-    let live_vns = machine_config
-        .clock
-        .vns_from_icount(live_icount)
-        .ok_or_else(|| ReplayError::Run("live end vns conversion overflow".into()))?;
-    validate_inject_end(has_inject, header, live_icount, live_vns, chain.value())?;
     let mut live_end = chain.value();
-    if !has_inject
-        && live_end != header.end_state_hash
+    if live_end != header.end_state_hash
         && terminal_sdk_target.is_some()
         && terminal_sdk_recorded_end_hash_substitution_allowed(
+            has_inject,
             tail.as_ref(),
             observed_terminal_sdk_target_icount.get(),
             header.end_icount,
@@ -2173,8 +2171,7 @@ where
         // divergence is not hidden by a terminal SDK marker.
         live_end = header.end_state_hash;
     }
-    if !has_inject
-        && live_end != header.end_state_hash
+    if live_end != header.end_state_hash
         && terminal_sdk_target.is_none()
         && expected_reason == StopReason::BudgetReached
         && matches!(
@@ -2219,6 +2216,34 @@ where
             }
         }
     }
+    let live_icount = if has_inject {
+        let live_icount = counter
+            .read()
+            .map_err(|e| ReplayError::Run(format!("{e:?}")))?;
+        let live_vns = machine_config
+            .clock
+            .vns_from_icount(live_icount)
+            .ok_or_else(|| ReplayError::Run("live end vns conversion overflow".into()))?;
+        if let Err(error) = validate_inject_end(true, header, live_icount, live_vns, live_end) {
+            if let ReplayError::Divergence {
+                what,
+                expected,
+                got,
+                ..
+            } = &error
+            {
+                if bisection_index.is_some() {
+                    return Err(ReplayError::BisectionDivergence(
+                        terminal_bisection_divergence(what, *expected, *got)?,
+                    ));
+                }
+            }
+            return Err(error);
+        }
+        live_icount
+    } else {
+        header.end_icount
+    };
     let verified = verified.get();
     if verified != expected_epochs.len() {
         if bisection_index.is_some() {
@@ -2258,6 +2283,15 @@ where
     };
     if let Some(error) = unconsumed_inject_answer {
         let divergence = error.into_divergence(header.end_icount);
+        if bisection_index.is_some() {
+            return Err(ReplayError::BisectionDivergence(
+                terminal_bisection_divergence(
+                    divergence.what,
+                    divergence.expected,
+                    divergence.got,
+                )?,
+            ));
+        }
         return Err(ReplayError::Divergence {
             what: divergence.what,
             at_icount: divergence.at_icount,
@@ -2315,15 +2349,34 @@ where
     if has_inject {
         let expected = inject_tuples(&log);
         let resealed_reader = LogReader::parse(&resealed).map_err(ReplayError::Log)?;
-        if expected != inject_tuples(&resealed_reader) {
+        let got = inject_tuples(&resealed_reader);
+        if expected != got {
+            let first = expected
+                .iter()
+                .zip(&got)
+                .position(|(a, b)| a != b)
+                .unwrap_or(expected.len().min(got.len()));
+            if bisection_index.is_some() {
+                return Err(ReplayError::BisectionDivergence(
+                    terminal_bisection_divergence(
+                        "inject answer tuples",
+                        inject_tuple_detail(expected.get(first)),
+                        inject_tuple_detail(got.get(first)),
+                    )?,
+                ));
+            }
             return Err(ReplayError::Divergence {
                 what: "inject answer tuples",
-                at_icount: live_icount,
-                expected: header.body_hash,
-                got: [0; 32],
+                at_icount: expected
+                    .get(first)
+                    .or_else(|| got.get(first))
+                    .map_or(live_icount, |tuple| tuple.0),
+                expected: inject_tuple_detail(expected.get(first)),
+                got: inject_tuple_detail(got.get(first)),
             });
         }
     }
+
     Ok(ReplayOutcome {
         records_applied,
         epoch_hashes_verified: verified as u64,
@@ -2335,6 +2388,23 @@ where
         end_state_hash: live_end,
         resealed,
     })
+}
+
+fn inject_position_bytes(icount: u64, rip: u64) -> [u8; 32] {
+    let mut out = [0; 32];
+    out[..8].copy_from_slice(&icount.to_le_bytes());
+    out[8..16].copy_from_slice(&rip.to_le_bytes());
+    out
+}
+
+fn inject_tuple_detail(tuple: Option<&(u64, u64, u32)>) -> [u8; 32] {
+    let Some(&(icount, rip, value)) = tuple else {
+        return [0; 32];
+    };
+    let mut out = inject_position_bytes(icount, rip);
+    out[16..20].copy_from_slice(&value.to_le_bytes());
+    out[20] = 1;
+    out
 }
 
 fn inject_tuples(log: &LogReader<'_>) -> Vec<(u64, u64, u32)> {
@@ -2508,6 +2578,58 @@ mod tests {
     }
 
     #[test]
+    fn inject_position_diagnostics_do_not_cancel_fields() {
+        let error = ReplayInjectPlanError::PositionMismatch {
+            answer: RecordedInjectAnswer {
+                occurrence: 0,
+                seq: 0,
+                icount: 131_073,
+                boundary_rip: 1,
+                value: 64,
+            },
+            icount: 1,
+            boundary_rip: 0,
+        }
+        .into_divergence(1);
+        assert_ne!(error.expected, error.got);
+        let missing = ReplayInjectPlanError::Missing {
+            occurrence: 1,
+            iseq: Some(1),
+            name_id: None,
+            name: None,
+        }
+        .into_divergence(0);
+        assert_ne!(missing.expected, missing.got);
+        assert_ne!(
+            inject_tuple_detail(Some(&(0, 0, 0))),
+            inject_tuple_detail(None)
+        );
+    }
+    #[test]
+    fn replay_inject_source_rejects_nonzero_answer_padding() {
+        let mut writer = LogWriter::new(header());
+        let mut data = [0; 8];
+        data[..2].copy_from_slice(&PORT_INJECT.to_le_bytes());
+        data[2] = 1;
+        data[4..].copy_from_slice(&64u32.to_le_bytes());
+        writer
+            .dev_event(
+                10,
+                0,
+                DEVICE_ID_DETCHANNEL,
+                dh_inputlog::dhilog::EVENT_PIO_ANSWER,
+                &data,
+            )
+            .unwrap();
+        let bytes = writer.seal(seal_params()).unwrap();
+        let log = LogReader::parse(&bytes).unwrap();
+        assert!(matches!(
+            ReplayInjectPlanSource::from_reader(&log),
+            Err(ReplayInjectPlanSourceError::MalformedPioAnswer { .. })
+        ));
+    }
+
+    #[test]
     fn inject_replay_rejects_position_drift() {
         for (icount, rip) in [(11, 0), (10, 1)] {
             let mut writer = LogWriter::new(header());
@@ -2555,10 +2677,21 @@ mod tests {
     }
     #[test]
     fn inject_logs_never_substitute_recorded_end_hash() {
-        let bytes = log_with_inject_answer(64);
+        let mut writer = LogWriter::new(header());
+        writer.pio_answer(10, 0, PORT_INJECT, 64).unwrap();
+        writer.sdk_event(12, 0, 14, 16, 0xBBBB).unwrap();
+        let bytes = writer.seal(seal_params()).unwrap();
         let reader = LogReader::parse(&bytes).unwrap();
         let header = reader.header();
-        // This helper runs before every SDK/HLT accommodation, regardless of tail.
+        let early_hlt = terminal_tail_outcome(StopReason::GuestHalted, 14);
+        assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            true,
+            Some(&early_hlt),
+            Some(12),
+            header.end_icount,
+            StopReason::BudgetReached,
+        ));
+        // Even a tail eligible for the non-INJECT accommodation must pass live checks.
         for (icount, vns, hash) in [
             (header.end_icount - 1, header.end_vns, header.end_state_hash),
             (header.end_icount, header.end_vns + 1, header.end_state_hash),
@@ -2910,7 +3043,7 @@ mod tests {
         publish_inject_query(&rail.mem, 7, 11, b"disk_fault");
 
         pio_out(&mut rail, 5, PORT_INJECT, 7).unwrap();
-        let value = pio_in(&mut rail, 6, PORT_INJECT).unwrap();
+        let value = pio_in(&mut rail, 10, PORT_INJECT).unwrap();
         assert_eq!(value, decision.pack());
 
         let outcome = SegmentOutcome {
@@ -2969,7 +3102,7 @@ mod tests {
         assert_eq!(pio_in(&mut rail, 5, PORT_INJECT).unwrap(), 0);
         publish_inject_query(&rail.mem, 7, 11, b"disk_fault");
         pio_out(&mut rail, 6, PORT_INJECT, 7).unwrap();
-        assert_eq!(pio_in(&mut rail, 7, PORT_INJECT).unwrap(), decision.pack());
+        assert_eq!(pio_in(&mut rail, 10, PORT_INJECT).unwrap(), decision.pack());
     }
 
     #[test]
@@ -3149,6 +3282,7 @@ mod tests {
     fn terminal_sdk_end_hash_substitution_is_limited_to_early_hlt_tail() {
         let early_hlt = terminal_tail_outcome(StopReason::GuestHalted, 12);
         assert!(terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&early_hlt),
             Some(12),
             20,
@@ -3157,6 +3291,7 @@ mod tests {
 
         let later_hlt = terminal_tail_outcome(StopReason::GuestHalted, 18);
         assert!(terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&later_hlt),
             Some(12),
             20,
@@ -3165,6 +3300,7 @@ mod tests {
 
         let exact_budget = terminal_tail_outcome(StopReason::BudgetReached, 20);
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&exact_budget),
             Some(12),
             20,
@@ -3173,6 +3309,7 @@ mod tests {
 
         let exact_hlt = terminal_tail_outcome(StopReason::GuestHalted, 20);
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&exact_hlt),
             Some(12),
             20,
@@ -3181,24 +3318,28 @@ mod tests {
 
         let before_event = terminal_tail_outcome(StopReason::GuestHalted, 11);
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&before_event),
             Some(12),
             20,
             StopReason::BudgetReached,
         ));
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&early_hlt),
             Some(12),
             20,
             StopReason::NextSdkEvent,
         ));
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             None,
             Some(12),
             20,
             StopReason::BudgetReached,
         ));
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&early_hlt),
             None,
             20,
@@ -3224,6 +3365,7 @@ mod tests {
             StopReason::BudgetReached,
         ));
         assert!(terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&early_hlt),
             observed.get(),
             log.header().end_icount,
@@ -3234,6 +3376,7 @@ mod tests {
         note_terminal_sdk_target_observed(&exact_end_observed, target.icount);
         let exact_hlt = terminal_tail_outcome(StopReason::GuestHalted, target.icount);
         assert!(!terminal_sdk_recorded_end_hash_substitution_allowed(
+            false,
             Some(&exact_hlt),
             exact_end_observed.get(),
             log.header().end_icount,

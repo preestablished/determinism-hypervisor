@@ -340,8 +340,23 @@ fn linux_gs7_inject_points_verify_replay_from_dhilog() -> TestResult<()> {
     assert_eq!(usage.total, 2);
     assert_eq!(usage.consumed as usize, answers.len());
     assert_eq!(usage.unused, usage.total - usage.consumed);
+    assert_eq!(
+        dh_inputlog::reader::LogReader::parse(&log)
+            .unwrap()
+            .header()
+            .end_icount,
+        run.icount - ready.ready_snapshot.icount,
+        "GS-7 END uses segment instructions"
+    );
     let observed_decisions = observed_workload_decisions(&events)?;
     let recorded_decisions: Vec<_> = answers.iter().map(|answer| answer.decision).collect();
+    assert_eq!(
+        recorded_decisions,
+        vec![
+            FaultDecision::Workload { kind: 64, arg: 0 },
+            FaultDecision::Workload { kind: 64, arg: 1 },
+        ]
+    );
     if observed_decisions != recorded_decisions {
         return Err(format!(
             "GS-7 workload-observed decisions did not match recorded PIO_ANSWER values: observed={observed_decisions:?} recorded={recorded_decisions:?}"

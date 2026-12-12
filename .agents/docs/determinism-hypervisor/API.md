@@ -442,7 +442,7 @@ message Divergence {
 // Server-streaming frame extraction during a run: one CapturedFrame per FRAME_MARK
 // observed, then a terminal RunResponse. Capture-neutral (normative): the capture
 // MUST NOT perturb execution, the DHILOG, or the state hash — a capture run and a
-// no-capture run of the same (snapshot, inputs) produce identical refs and epoch
+// no-capture run of the same (snapshot, inputs, decision_script) produce identical refs and epoch
 // hashes (CI-tested). Backpressure: if the stream consumer stalls, the worker holds
 // the vCPU paused at the FRAME_MARK boundary; it never drops frames.
 message RunWithFrameCaptureRequest {
@@ -569,8 +569,9 @@ Plus `/healthz` and `/metrics` on HTTP 7401 (MAP.md convention) — not gRPC.
 gRPC status codes: `FAILED_PRECONDITION` (wrong slot state / stale lease),
 `NOT_FOUND` (unknown snapshot ref / image hash), `RESOURCE_EXHAUSTED` (no free slots),
 `INVALID_ARGUMENT` (schema violations, past-icount injection), `DATA_LOSS` —
-**reserved exclusively for determinism violations** (verification divergence,
-boundary-engine overshoot); callers must treat `DATA_LOSS` as P0 and page a human.
+**reserved for determinism and boundary-execution failures** (verification
+divergence, boundary-engine overshoot, or streaming framebuffer extraction
+failure inside the frame hook); callers must treat `DATA_LOSS` as P0 and page a human.
 Error details carry a `dh.ErrorDetail` proto with `slot_id`, `icount`, and a
 machine-readable `code`, and optional `decision_script_failure`.
 
@@ -847,7 +848,7 @@ manifest:
 This is a breaking API behavior change: omitted choices no longer silently
 Proceed. Rebuild clients against the schema. Each serviced INJECT query consumes
 the next explicit entry of this call, independent of name and guest sequence.
-An empty script works until the first query. At most 65,536 entries are allowed:
+An empty script works until the first valid query. At most 65,536 entries are allowed:
 Proceed is kind=0,arg=0; workload kinds are 64..255 with a 24-bit argument.
 Invalid encodings return INVALID_ARGUMENT with DECISION_SCRIPT_INVALID before
 actor mutation. A nonempty script without detchannel returns FAILED_PRECONDITION
@@ -864,8 +865,35 @@ errors retain DATA_LOSS and unrelated capture/cancellation lifecycle is unchange
 Every successful stop reports total/consumed/unused, including zero counts.
 Unused entries are discarded on every exit; callers explicitly resubmit a suffix
 for continuation. Restore and fork never inherit a script. Seal and snapshot at
-each successful Run boundary for independently replayable segments. Replay uses
-only canonical logged PIO_ANSWER records, with exact answer timing and live end
+each successful Run boundary for independently replayable segments. Replayed INJECT answers come
+only from canonical logged PIO_ANSWER records, with exact answer timing and live end
 checks for INJECT logs. Scripts never enter snapshots or state hash inputs.
 Rollback requires a coordinated schema/code revert; destroy faulted slots first.
 DHILOG, EVTC and snapshot encodings are unchanged.
+
+The uppercase decision identifiers above are stable ErrorDetail.code strings,
+not enum names. Runtime malformed-width/protocol failures are QUERY_INVALID
+before exhaustion is considered, consume nothing and complete no IN. The
+streaming frame-hook extraction failure keeps its existing DATA_LOSS/Faulted
+lifecycle; a unary capture error after a held successful boundary stays Paused.
+
+| Case | gRPC status / ErrorDetail.code | DecisionScriptFailure reason | Index / counts | Slot |
+| --- | --- | --- | --- | --- |
+| Bad entry encoding | INVALID_ARGUMENT / DECISION_SCRIPT_INVALID | DECISION_SCRIPT_FAILURE_REASON_INVALID | bad index / total / consumed 0 | unchanged |
+| More than 65,536 entries | INVALID_ARGUMENT / DECISION_SCRIPT_INVALID | DECISION_SCRIPT_FAILURE_REASON_TOO_LONG | absent / total / consumed 0 | unchanged |
+| Nonempty script without detchannel | FAILED_PRECONDITION / DECISION_SCRIPT_NO_DETCHANNEL | DECISION_SCRIPT_FAILURE_REASON_NO_DETCHANNEL | absent / total / consumed 0 | Paused |
+| Valid query with no remaining entry | FAILED_PRECONDITION / DECISION_SCRIPT_EXHAUSTED | DECISION_SCRIPT_FAILURE_REASON_EXHAUSTED | consumed / total / consumed | Faulted |
+| Invalid width, query, trace or inactive plan | FAILED_PRECONDITION / DECISION_QUERY_INVALID | DECISION_SCRIPT_FAILURE_REASON_QUERY_INVALID | consumed / total / consumed | Faulted |
+
+Pre-execution failures have zero instruction counts and absent query identity.
+Runtime failures carry the same IN's cumulative and segment counts and query
+identity when known. The raw prost detail schema is:
+
+```proto
+message ErrorDetail {
+  uint64 slot_id = 1;
+  uint64 icount = 2;
+  string code = 3;
+  DecisionScriptFailure decision_script_failure = 4;
+}
+```

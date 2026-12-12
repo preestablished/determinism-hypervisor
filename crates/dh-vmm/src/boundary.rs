@@ -79,6 +79,12 @@ pub enum BoundaryError {
         target: u64,
         counted: u64,
     },
+    /// Invalid raw KVM transfer shape, rejected before exit-handler dispatch.
+    InjectIoShape {
+        icount: u64,
+        size: u8,
+        count: u32,
+    },
     Counter(CounterError),
     Kvm(String),
     /// The exit handler declared a fatal condition.
@@ -92,10 +98,92 @@ impl std::fmt::Display for BoundaryError {
                 f,
                 "OVERSHOOT: counted {counted} past target {target} (skid margin too small)"
             ),
+            BoundaryError::InjectIoShape {
+                icount,
+                size,
+                count,
+            } => write!(f, "inject IO shape at {icount}: size={size} count={count}"),
             BoundaryError::Counter(e) => write!(f, "counter: {e:?}"),
             BoundaryError::Kvm(e) => write!(f, "kvm: {e}"),
             BoundaryError::Exit(e) => write!(f, "exit handler: {e}"),
         }
+    }
+}
+
+enum ServicedExit {
+    Debug(kvm_bindings::kvm_debug_exit_arch),
+    Device,
+    Interrupted,
+}
+
+fn dispatch_one_exit(
+    guard: &mut KickGuard<'_>,
+    counter: &InstRetired,
+    target: Option<u64>,
+    on_exit: &mut dyn FnMut(VcpuExit) -> Result<(), BoundaryError>,
+) -> Result<ServicedExit, BoundaryError> {
+    match guard.run() {
+        Ok(VcpuExit::IoIn(port, data)) if port == dh_devices::detchannel::PORT_INJECT => {
+            let data_ptr = data.as_mut_ptr();
+            let len = data.len();
+            // The borrowed exit is no longer used. Read the IO header through
+            // a fresh accessor, never a pointer retained across KVM_RUN.
+            let io = {
+                let run = guard.get_kvm_run();
+                // SAFETY: run() just returned IoIn, selecting KVM_EXIT_IO's
+                // initialized IO union. The vCPU is paused and exclusively held.
+                #[allow(unsafe_code)]
+                unsafe {
+                    run.__bindgen_anon_1.io
+                }
+            };
+            let valid_shape = dh_devices::detchannel::is_single_inject_transfer(io.size, io.count);
+            let icount = if target.is_some() || !valid_shape {
+                Some(counter.read().map_err(BoundaryError::Counter)?)
+            } else {
+                None
+            };
+            if let Some(target) = target {
+                let counted = icount.expect("targeted IO counter read");
+                if counted > target {
+                    return Err(BoundaryError::Overshoot { target, counted });
+                }
+                if counted == target {
+                    return Err(BoundaryError::Exit(
+                        "INJECT read is incomplete at the landing target".into(),
+                    ));
+                }
+            }
+            if !valid_shape {
+                return Err(BoundaryError::InjectIoShape {
+                    icount: icount.expect("invalid IO counter read"),
+                    size: io.size,
+                    count: io.count,
+                });
+            }
+            if io.data_offset < std::mem::size_of::<kvm_bindings::kvm_run>() as u64 {
+                return Err(BoundaryError::Kvm("KVM IO data overlaps its header".into()));
+            }
+            // SAFETY: this is the original run() IO buffer, whose pointer and
+            // length were copied without accessing its bytes. No KVM reentry
+            // occurred. The fresh header borrow ended above and its range is
+            // disjoint (checked above) from this data. Dispatch immediately;
+            // the slice cannot outlive the guard or escape through the callback.
+            #[allow(unsafe_code)]
+            let data = unsafe { std::slice::from_raw_parts_mut(data_ptr, len) };
+            on_exit(VcpuExit::IoIn(port, data))?;
+            Ok(ServicedExit::Device)
+        }
+        Ok(VcpuExit::Debug(debug)) => Ok(ServicedExit::Debug(debug)),
+        Ok(exit) => {
+            on_exit(exit)?;
+            Ok(ServicedExit::Device)
+        }
+        Err(e) if e.errno() == libc::EINTR => {
+            clear_immediate_exit(guard);
+            Ok(ServicedExit::Interrupted)
+        }
+        Err(e) => Err(BoundaryError::Kvm(format!("KVM_RUN: {e}"))),
     }
 }
 
@@ -129,90 +217,57 @@ pub fn land_at(
 ) -> Result<Boundary, BoundaryError> {
     let mut guard = KickGuard::register(vcpu);
     let mut stepping = false;
-    let result = loop {
-        let c = counter.read().map_err(BoundaryError::Counter)?;
-        if c > target {
-            break Err(BoundaryError::Overshoot { target, counted: c });
-        }
-        if c == target {
-            // Retirement is the only thing that moves the counter, so we
-            // are at an instruction start (mid-REP iterations and
-            // mid-emulation exits never increment it — module docs).
-            let regs = guard
-                .get_regs()
-                .map_err(|e| BoundaryError::Kvm(format!("KVM_GET_REGS: {e}")))?;
-            break Ok(Boundary {
-                icount: c,
-                rip: regs.rip,
-                rcx: regs.rcx,
-            });
-        }
-        let d = target - c;
-        if !stepping && d > margins.skid_margin + margins.resync_slack {
-            // Far approach: one arm per approach, then run.
-            counter
-                .arm_period(d - margins.skid_margin)
-                .map_err(BoundaryError::Counter)?;
-            match guard.run() {
-                Ok(exit) => on_exit(exit)?,
-                Err(e) if e.errno() == libc::EINTR => {
-                    // The PMI kick (or a stale queued kick): a stop
-                    // REQUEST, not a boundary assertion — loop re-reads.
-                    clear_immediate_exit(&mut guard);
-                }
-                Err(e) => break Err(BoundaryError::Kvm(format!("KVM_RUN: {e}"))),
+    let result = (|| {
+        loop {
+            let c = counter.read().map_err(BoundaryError::Counter)?;
+            if c > target {
+                break Err(BoundaryError::Overshoot { target, counted: c });
             }
-        } else {
-            if !stepping {
-                // Near approach: park the PMI period (it STAYS enabled,
-                // §3.2) so a tight re-arm loop cannot trip the sample-rate
-                // throttle, then turn on single-step.
+            if c == target {
+                // Retirement is the only thing that moves the counter, so we
+                // are at an instruction start (mid-REP iterations and
+                // mid-emulation exits never increment it — module docs).
+                let regs = guard
+                    .get_regs()
+                    .map_err(|e| BoundaryError::Kvm(format!("KVM_GET_REGS: {e}")))?;
+                break Ok(Boundary {
+                    icount: c,
+                    rip: regs.rip,
+                    rcx: regs.rcx,
+                });
+            }
+            let d = target - c;
+            if !stepping && d > margins.skid_margin + margins.resync_slack {
+                // Far approach: one arm per approach, then run.
                 counter
-                    .arm_period(NEVER_FIRES_PERIOD)
+                    .arm_period(d - margins.skid_margin)
                     .map_err(BoundaryError::Counter)?;
-                set_singlestep(&mut guard, true)?;
-                stepping = true;
-            }
-            record_single_step_entry();
-            match guard.run() {
-                // One step. The counter re-read at loop top is the ONLY
-                // progress signal (never assume +1; REP rule).
-                //
-                // MEASURED (iteration 83, bead 4a3, kernel 6.8 on the
-                // lab box — the exact kernel mechanism may differ on
-                // other versions; the re-arm is correct regardless): a Debug
-                // exit DELIVERED BY THE EMULATOR's completion path (the
-                // singlestep hook that fires when an emulated MMIO
-                // instruction finishes) CONSUMES the guest_debug arming —
-                // without the re-assert below, the entry after such a
-                // Debug exit free-runs to the next natural exit (the
-                // mmio_stepper probe measured +18, the iteration-82
-                // goal-poll overshoot +74). Hardware-delivered #DBs do
-                // not need it, but the two are indistinguishable here
-                // and the re-assert is idempotent — re-arm on EVERY
-                // step.
-                Ok(VcpuExit::Debug(_)) => {
+                match dispatch_one_exit(&mut guard, counter, Some(target), on_exit)? {
+                    ServicedExit::Debug(debug) => on_exit(VcpuExit::Debug(debug))?,
+                    ServicedExit::Device | ServicedExit::Interrupted => {}
+                }
+            } else {
+                if !stepping {
+                    // Near approach: park the PMI period (it STAYS enabled,
+                    // §3.2) so a tight re-arm loop cannot trip the sample-rate
+                    // throttle, then turn on single-step.
+                    counter
+                        .arm_period(NEVER_FIRES_PERIOD)
+                        .map_err(BoundaryError::Counter)?;
+                    stepping = true;
                     set_singlestep(&mut guard, true)?;
                 }
-                Ok(exit) => {
-                    on_exit(exit)?;
-                    // MEASURED (iteration 50, kernel 6.8): an MMIO-WRITE
-                    // exit eats the pending single-step trap — the
-                    // emulator completes the instruction and clears TF
-                    // without delivering the #DB, so re-entry would
-                    // FREE-RUN past the target (measured: 991 instrs to
-                    // the next exit; loud Overshoot). MMIO reads and PIO
-                    // keep the trap. Re-asserting guest_debug re-arms
-                    // TF; harmless where the trap survived.
-                    set_singlestep(&mut guard, true)?;
+                record_single_step_entry();
+                match dispatch_one_exit(&mut guard, counter, Some(target), on_exit)? {
+                    ServicedExit::Debug(_) | ServicedExit::Device => {
+                        // Re-arm after Debug and emulated device exits (R10).
+                        set_singlestep(&mut guard, true)?;
+                    }
+                    ServicedExit::Interrupted => {}
                 }
-                Err(e) if e.errno() == libc::EINTR => {
-                    clear_immediate_exit(&mut guard);
-                }
-                Err(e) => break Err(BoundaryError::Kvm(format!("KVM_RUN: {e}"))),
             }
         }
-    };
+    })();
     if stepping {
         // Drop KVM_GUESTDBG_ENABLE the moment the boundary is reached —
         // also on the error paths, so no caller ever observes a vCPU left
@@ -254,32 +309,28 @@ pub fn step_one_entry(
     on_exit: &mut dyn FnMut(VcpuExit) -> Result<(), BoundaryError>,
 ) -> Result<Boundary, BoundaryError> {
     let mut guard = KickGuard::register(vcpu);
-    set_singlestep(&mut guard, true)?;
-    let result = loop {
-        record_single_step_entry();
-        match guard.run() {
-            Ok(VcpuExit::Debug(_)) => break Ok(()),
-            Ok(exit) => {
-                if let Err(e) = on_exit(exit) {
-                    break Err(e);
-                }
-                // Re-arm TF: an MMIO-write exit clears it without the
-                // #DB (see land_at; measured iteration 50). NOTE the
-                // entry then traps after the NEXT instruction — the
-                // write already completed, so one entry can span the
-                // write plus its successor.
-                set_singlestep(&mut guard, true)?;
+    let entry_icount = counter.read().map_err(BoundaryError::Counter)?;
+    let result = (|| {
+        set_singlestep(&mut guard, true)?;
+        loop {
+            record_single_step_entry();
+            match dispatch_one_exit(&mut guard, counter, None, on_exit)? {
+                ServicedExit::Debug(_) => break Ok(()),
+                ServicedExit::Device => set_singlestep(&mut guard, true)?,
+                ServicedExit::Interrupted => {}
             }
-            Err(e) if e.errno() == libc::EINTR => clear_immediate_exit(&mut guard),
-            Err(e) => break Err(BoundaryError::Kvm(format!("KVM_RUN: {e}"))),
         }
-    };
+    })();
     set_singlestep(&mut guard, false)?;
     result?;
     let icount = counter.read().map_err(BoundaryError::Counter)?;
     // Forward progress is the one invariant the relaxed (non-targeted)
     // step keeps: at least one retirement happened.
-    debug_assert!(icount > 0, "step_one_entry made no progress");
+    if icount <= entry_icount {
+        return Err(BoundaryError::Exit(
+            "step_one_entry made no progress".into(),
+        ));
+    }
     let regs = guard
         .get_regs()
         .map_err(|e| BoundaryError::Kvm(format!("KVM_GET_REGS: {e}")))?;

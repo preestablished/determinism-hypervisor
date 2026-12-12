@@ -178,8 +178,26 @@ prog_main:
     mov dx, 0xD384
     mov eax, 1
     out dx, eax
+    mov rsi, [BOOT_INFO_PTR]
+    cmp byte [rsi + BOOTINFO_OFF_CMDLINE], 'c'
+    je .batch_dword
+    cmp byte [rsi + BOOTINFO_OFF_CMDLINE], 'b'
+    jne .single_in
+    ; Deliberate protocol-negative fixture: four byte IN transfers.
+    mov rdi, FB_GPA
+    mov ecx, 4
+    rep insb
+    jmp .answered
+.batch_dword:
+    ; A valid element width still cannot answer multiple transfers.
+    mov rdi, FB_GPA
+    mov ecx, 2
+    rep insd
+    jmp .answered
+.single_in:
     in eax, dx
     mov [FB_GPA], eax
+.answered:
     lea rdi, [rbx + 0x20000 + 64]
     mov word [rdi], 24
     mov byte [rdi + 2], 13

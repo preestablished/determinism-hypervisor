@@ -22,7 +22,9 @@ accepted counts, optional query identity, point name and segment instruction
 count). ErrorDetail.icount is cumulative. Runtime decision failures fault the
 slot before the unanswered IN completes. Destroy and Restore to recover.
 Streaming emits Err without Done. Existing log/determinism errors keep DATA_LOSS;
-unrelated capture errors and cancellation keep their existing lifecycle.
+unrelated capture errors and cancellation keep their existing lifecycle. A late
+unary capture failure leaves the advanced slot Paused without guaranteed usage;
+Restore a known sealed checkpoint before retrying an uncertain suffix.
 
 ## Plain decision-tree fixture
 
@@ -32,10 +34,11 @@ The fixture source is guest-sdk `docs/workloads/decision-tree.md` at
 `../control-plane` and `../snapshot-store` float; only the separate fixture
 checkout is pinned. The acceptance fixture needs no application image.
 
-Use a clean separate checkout at that exact commit:
+Use a clean separate checkout at that exact commit. Replace `OWNER` with the
+same repository owner as this hypervisor:
 
 ```sh
-git clone https://github.com/preestablished/guest-sdk ../guest-sdk-fixture
+git clone https://github.com/OWNER/guest-sdk ../guest-sdk-fixture
 git -C ../guest-sdk-fixture checkout --detach "$(cat ci/scripted-decisions-guest-sdk.rev)"
 DH_SCRIPTED_SDK_DIR=../guest-sdk-fixture \
   DECISION_FIXTURE_OUT=target/scripted-decisions-fixture \
@@ -70,7 +73,8 @@ no framebuffer. Do not use successful framebuffer capture as its stop condition.
 
 The serialized bytes are little-endian: version, N, completed, status (four
 u32s), answers[8] (u32s), branches[8] (bytes), node (u32), digests[9] (u64s).
-Decode bytes explicitly; the digest array is unaligned. Start node=0 and
+Decode bytes explicitly; the digest array is unaligned. The packed u32 answer is
+`kind | (arg << 8)`, with kind in bits 0..7 and arg in bits 8..31; Proceed is zero. Start node=0 and
 hash=0xcbf29ce484222325. For step i, branch is arg for kind 64 (0 or 1),
 or 0 for Proceed. Set node=2*node+1+branch, then hash the little-endian u32
 sequence i, packed answer, node using FNV-1a64 with wrapping multiply
@@ -97,13 +101,26 @@ S, then send the five-entry suffix with no new pad. Seal again and verify the
 second log from S3. Compare each Run hash only to its own sealed log and replay.
 Multiple successful Runs under one later seal are outside this slice's replay
 guarantee. Fork only from a sealed split snapshot and send a fresh child script.
-No answer-later or resumable pending-query API is provided.
+No interactive answer-later API is provided. A successful budget stop can leave
+an OUT pending before its matching IN; entry zero of the next explicitly supplied
+script answers that carried occurrence before any later query.
 
 ## Gates and evidence
 
 On either host architecture, with workspace siblings provisioned:
 
 ```sh
+python3 - <<'PYFMT'
+import json, subprocess
+metadata = json.loads(subprocess.check_output(
+    ['cargo', 'metadata', '--format-version=1', '--no-deps'], text=True))
+members = set(metadata['workspace_members'])
+command = ['cargo', 'fmt', '--check']
+for package in metadata['packages']:
+    if package['id'] in members:
+        command.extend(['--package', package['name']])
+subprocess.run(command, check=True)
+PYFMT
 python3 ci/check-scripted-decisions-tests.py --host
 cargo test -p dh-proto
 cargo test -p dh-worker --lib scripted_decisions
@@ -113,8 +130,8 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-Scope fmt to workspace members using the metadata wrapper in the plan's gate
-file; do not use cargo fmt --all, which also formats sibling dependencies.
+The fmt wrapper selects workspace members only. Do not use cargo fmt --all,
+which also formats sibling dependencies.
 ARM can cross-clippy the x86 GNU target with a cross C toolchain and nasm.
 ARM cannot execute Intel KVM acceptance.
 
@@ -124,6 +141,9 @@ acceptance behavior is to fail if KVM, dirty rings, counters, cores, fixture or
 checksums are unavailable. Only an explicit developer value 1 permits skipping.
 
 ```sh
+set -euo pipefail
+export DH_M7_ACCEPT_SLOT_CORES="${DH_M7_ACCEPT_SLOT_CORES:-2-5}"
+export DH_SCRIPTED_FIXTURE_DIR=target/scripted-decisions-fixture
 python3 ci/check-scripted-decisions-tests.py
 DH_SCRIPTED_REQUIRE_KVM=1 cargo test -p dh-worker --lib --release scripted_stream_ -- --nocapture --test-threads=1
 DH_SCRIPTED_REQUIRE_KVM=1 cargo test -p dh-worker --lib --release scripted_unary_capture_error_discards_suffix -- --nocapture --test-threads=1
@@ -136,7 +156,7 @@ python3 ci/check-scripted-decisions-evidence.py target/scripted-decisions-eviden
 `ci / kvm-intel` names the preparation, service regression, acceptance, replay
 20x and upload steps explicitly. Preparation and acceptance have 60-minute
 limits. The presence checker requires all nine ignored tests, the exact focused
-replay test, and three non-ignored capture service tests. The focused test always
+replay test, and four non-ignored capture/protocol service tests. The focused test clears stale success/failure records before setup. On success it
 writes evidence.json atomically with both scripts, source/artifact provenance,
 root identity, recorded hashes and 40 per-replay hash/physical-counter rows.
 Tuple equality is labeled engine_enforced, not exposed as a public tuple RPC.
@@ -149,3 +169,11 @@ Prospective orchestrator, history and LLM consumers can supply finite choices
 and retain canonical answer logs using this API and fixture. Runtime model
 sampling, response payload tapes, generic launchers and interactive decision
 pauses are separate work.
+
+For a custom fixture directory, export `DH_SCRIPTED_FIXTURE_DIR` for both Cargo
+and the evidence checker. The test validates private staged artifact copies;
+the checker requires the same fixture variable and independently re-hashes the
+prepared fixture before comparing the reported provenance. Keep those published
+artifacts unchanged between replay and validation; republishing requires new
+replay evidence. The uploaded fixture.json describes the actual booted
+artifacts.

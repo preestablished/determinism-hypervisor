@@ -33,13 +33,20 @@ use detguest_host::{
 use detguest_wire::events::{encode_event, EventPayload};
 use detguest_wire::header::CHANNEL_SIZE_PAGES;
 use detguest_wire::ports::{
-    InitStatus, PORT_DOORBELL, PORT_IDENT, PORT_INIT_GO, PORT_INIT_HI, PORT_INIT_LO, PORT_INJECT,
+    InitStatus, PORT_DOORBELL, PORT_IDENT, PORT_INIT_GO, PORT_INIT_HI, PORT_INIT_LO,
     PORT_QUIESCE_ACK,
 };
 use detguest_wire::record::{EventKind, FLAG_REACHABLE_DECL, MAX_RECORD_LEN, RECORD_HEADER_LEN};
 use detguest_wire::RingId;
 use dh_inputlog::dhilog::{LogWriter, EVENT_CONS_BUMP, EVENT_RING_PUSH};
 use std::collections::BTreeMap;
+
+pub use detguest_wire::ports::PORT_INJECT;
+
+/// SDK inject answers are one 32-bit transfer, never string IO batches.
+pub fn is_single_inject_transfer(size: u8, count: u32) -> bool {
+    size == 4 && count == 1
+}
 
 pub use dh_inputlog::dhilog::DEVICE_ID_DETCHANNEL;
 
@@ -1478,6 +1485,29 @@ mod tests {
             assert_eq!(answer, Ok(value));
             assert_eq!(l.record_count(), before + 1);
             assert_eq!(host.with_inject_plan_mut(|p| p.calls), 1);
+            let bytes = seal(l);
+            let reader = dh_inputlog::reader::LogReader::parse(&bytes).unwrap();
+            let answers = reader
+                .canonical()
+                .filter_map(|record| match record.body() {
+                    dh_inputlog::reader::RecordBody::DevEvent {
+                        device_id,
+                        event_type,
+                        data,
+                    } if device_id == DEVICE_ID_DETCHANNEL
+                        && event_type == dh_inputlog::dhilog::EVENT_PIO_ANSWER
+                        && data[..2] == PORT_INJECT.to_le_bytes() =>
+                    {
+                        Some((
+                            record.icount(),
+                            record.boundary_rip(),
+                            u32::from_le_bytes(data[4..8].try_into().unwrap()),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(answers, vec![(3, 0xfff0, value)]);
         }
     }
     #[test]
@@ -1489,13 +1519,17 @@ mod tests {
         });
         assert_eq!(answer, Err(CheckedPioError::Plan("rejected")));
         assert_eq!(l.record_count(), before);
+        assert!(host.inject_iseq.is_none());
+        assert!(host.pending_injects.is_empty());
         host.with_inject_plan_mut(|p| p.calls = 0);
-        assert!(with_ctx(&mut l, 4, |ctx| host.pio_in_checked(
-            PORT_INJECT,
-            ctx,
-            check_called
-        ))
-        .is_err());
+        assert_eq!(
+            with_ctx(&mut l, 4, |ctx| host.pio_in_checked(
+                PORT_INJECT,
+                ctx,
+                check_called
+            )),
+            Err(CheckedPioError::Plan("missing decide"))
+        );
         assert_eq!(l.record_count(), before);
     }
     #[test]
@@ -1513,12 +1547,14 @@ mod tests {
                 host.inject_iseq = Some(7);
             }
             let before = l.record_count();
-            assert!(with_ctx(&mut l, 3, |ctx| host.pio_in_checked(
-                PORT_INJECT,
-                ctx,
-                check_called
-            ))
-            .is_err());
+            assert_eq!(
+                with_ctx(&mut l, 3, |ctx| host.pio_in_checked(
+                    PORT_INJECT,
+                    ctx,
+                    check_called
+                )),
+                Err(CheckedPioError::Plan("missing decide"))
+            );
             assert_eq!(l.record_count(), before);
         }
     }
@@ -1548,6 +1584,14 @@ mod tests {
         assert_eq!(l.record_count(), 1);
         assert_eq!(restored.with_inject_plan_mut(|p| p.calls), 1);
     }
+    #[test]
+    fn inject_transfer_shape_rejects_batches_with_four_aggregate_bytes() {
+        assert!(is_single_inject_transfer(4, 1));
+        for (size, count) in [(1, 4), (2, 2), (4, 0), (4, 2), (8, 1), (0, 1)] {
+            assert!(!is_single_inject_transfer(size, count));
+        }
+    }
+
     #[test]
     fn checked_trace_rejects_duplicate_wrong_port_and_value() {
         let op = SinkOp::PioAnswer {
