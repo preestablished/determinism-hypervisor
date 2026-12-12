@@ -220,7 +220,8 @@ message DecisionScriptUsage {
   uint32 consumed = 2;
   uint32 unused = 3;  // total - consumed; suffix is not retained by the worker
 }
-// Nested raw prost ErrorDetail status detail for either Run RPC; never a successful Done.
+// Nested in ErrorDetail.decision_script_failure for either Run RPC, never a successful Done.
+// gRPC status details contain raw prost ErrorDetail, not this nested message alone.
 // INVALID/TOO_LONG reject before mutation; NO_DETCHANNEL leaves Paused.
 // EXHAUSTED/QUERY_INVALID are sticky runtime failures requiring Destroy/Restore.
 message DecisionScriptFailure {
@@ -495,15 +496,10 @@ message WatchSlotsRequest {}
 message SlotEvent { SlotInfo slot = 1; }   // emitted on every state transition
 
 // ---- error model (§2.9) ----
-// gRPC status codes: FAILED_PRECONDITION (wrong slot state / stale lease, or
-// scripted-decision failures; reason-specific slot states are in API.md §2.11),
-// NOT_FOUND (unknown snapshot ref / image hash), RESOURCE_EXHAUSTED (no free
-// slots), INVALID_ARGUMENT (schema violations, past-icount injection),
-// DATA_LOSS — determinism and boundary-execution failures, including streaming
-// frame-hook extraction failures; callers treat it as P0 and page a human.
-// Status details carry this ErrorDetail (API.md
-// §2.9 writes it as `dh.ErrorDetail`; it lives in this package — field
-// numbers are pinned here, not in API.md).
+// API.md §2.9 defines status-code classification; §2.11 defines the exact
+// scripted-decision reason/status/slot-state table, including validation errors.
+// gRPC status details contain raw prost ErrorDetail in this package
+// (API.md §2.9 writes it as `dh.ErrorDetail`). Field numbers are pinned here.
 message ErrorDetail {
   uint64 slot_id = 1;
   uint64 icount  = 2;

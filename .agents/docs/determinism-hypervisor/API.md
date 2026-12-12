@@ -568,13 +568,14 @@ Plus `/healthz` and `/metrics` on HTTP 7401 (MAP.md convention) — not gRPC.
 
 ### 2.9 Error model
 
-gRPC status codes: `FAILED_PRECONDITION` (wrong slot state / stale lease, or
-scripted-decision failures; see §2.11 for reason-specific slot states),
+gRPC status codes: `FAILED_PRECONDITION` (wrong slot state / stale lease),
 `NOT_FOUND` (unknown snapshot ref / image hash), `RESOURCE_EXHAUSTED` (no free slots),
 `INVALID_ARGUMENT` (schema violations, past-icount injection), `DATA_LOSS` —
 **reserved for determinism and boundary-execution failures** (verification
 divergence, boundary-engine overshoot, or streaming framebuffer extraction
 failure inside the frame hook); callers must treat `DATA_LOSS` as P0 and page a human.
+For scripted-decision validation and runtime errors, §2.11 defines the exact
+status codes and reason-specific slot states.
 Error details carry a `dh.ErrorDetail` proto with `slot_id`, `icount`, and a
 machine-readable `code`, and optional `decision_script_failure`.
 
