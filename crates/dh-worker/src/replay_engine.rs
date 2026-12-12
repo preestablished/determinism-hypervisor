@@ -156,6 +156,11 @@ enum ReplayInjectPlanError {
         name_id: Option<u32>,
         name: Option<String>,
     },
+    PositionMismatch {
+        answer: RecordedInjectAnswer,
+        icount: u64,
+        boundary_rip: u64,
+    },
     Mismatch {
         answer: RecordedInjectAnswer,
         got_value: u32,
@@ -180,6 +185,16 @@ impl ReplayInjectPlanError {
                         ^ name_id.unwrap_or_default()
                         ^ u32::from(name.is_some()),
                 ),
+            },
+            ReplayInjectPlanError::PositionMismatch {
+                answer,
+                icount,
+                boundary_rip,
+            } => ReplayDiagnosticDivergence {
+                what: "pio_answer_position_mismatch",
+                at_icount: icount,
+                expected: u64_hash(answer.icount ^ answer.boundary_rip.rotate_left(17)),
+                got: u64_hash(icount ^ boundary_rip.rotate_left(17)),
             },
             ReplayInjectPlanError::Mismatch { answer, got_value } => ReplayDiagnosticDivergence {
                 what: "pio_answer_mismatch",
@@ -232,7 +247,12 @@ impl ReplayInjectFaultPlan {
         (got_value != answer.value).then_some(ReplayInjectPlanError::Mismatch { answer, got_value })
     }
 
-    fn finish_inject_in(&mut self, got_value: u32) -> Option<ReplayInjectPlanError> {
+    fn finish_inject_in(
+        &mut self,
+        got_value: u32,
+        segment_icount: u64,
+        boundary_rip: u64,
+    ) -> Option<ReplayInjectPlanError> {
         let consumed = self.consumed_current_in.take();
         if let Some(error) = self.last_error.take() {
             return Some(error);
@@ -244,6 +264,13 @@ impl ReplayInjectFaultPlan {
                 Err(error) => return Some(error),
             },
         };
+        if answer.icount != segment_icount || answer.boundary_rip != boundary_rip {
+            return Some(ReplayInjectPlanError::PositionMismatch {
+                answer,
+                icount: segment_icount,
+                boundary_rip,
+            });
+        }
         self.validate_answer(answer, got_value)
     }
 
@@ -494,21 +521,29 @@ where
             let host = replay_detchannel_mut::<M>(&mut rail.bus).ok_or_else(|| {
                 BoundaryError::Exit("detchannel PIO without DetChannelDevice".into())
             })?;
+            if port == PORT_INJECT && data.len() != 4 {
+                return Err(BoundaryError::Exit("invalid replay inject IO width".into()).into());
+            }
             let value = host.host_mut().pio_in(port, &mut ctx);
-            data.fill(0);
-            let bytes = value.to_le_bytes();
-            let n = data.len().min(4);
-            data[..n].copy_from_slice(&bytes[..n]);
             if port == PORT_INJECT {
                 if let Some(error) = host
                     .host_mut()
-                    .with_inject_plan_mut(|plan| plan.finish_inject_in(value))
+                    .with_inject_plan_mut(|plan| plan.finish_inject_in(value, icount, 0))
                 {
                     return Err(ReplayServiceExitError::Divergence(
                         error.into_divergence(icount),
                     ));
                 }
+                if ctx.log_fault().is_some() || host.host().metrics.any_anomaly() {
+                    return Err(
+                        BoundaryError::Exit("replay inject log or drain failure".into()).into(),
+                    );
+                }
             }
+            data.fill(0);
+            let bytes = value.to_le_bytes();
+            let n = data.len().min(4);
+            data[..n].copy_from_slice(&bytes[..n]);
             if host.host().metrics.any_anomaly() {
                 return Err(BoundaryError::Exit("detchannel drain anomaly".into()).into());
             }
@@ -749,6 +784,13 @@ fn comparable_replay_records(log: &LogReader<'_>) -> Vec<ComparableReplayRecord>
     comparable_replay_records_with_options(log, false)
 }
 
+fn is_inject_answer(rec: &dh_inputlog::reader::Record<'_>) -> bool {
+    matches!(rec.body(),RecordBody::DevEvent{device_id,event_type,data}
+        if device_id==dh_inputlog::dhilog::DEVICE_ID_DETCHANNEL
+        && event_type==dh_inputlog::dhilog::EVENT_PIO_ANSWER
+        && decode_pio_answer(data).is_some_and(|(port,_)|port==PORT_INJECT))
+}
+
 fn comparable_replay_records_with_options(
     log: &LogReader<'_>,
     normalize_generated_detchannel_outputs: bool,
@@ -757,6 +799,7 @@ fn comparable_replay_records_with_options(
         .filter(|rec| !matches!(rec.body(), RecordBody::BisectionCheckpoint { .. }))
         .map(|rec| {
             let normalize_position = normalize_generated_detchannel_outputs
+                && !is_inject_answer(&rec)
                 && match rec.body() {
                     RecordBody::SdkEvent { .. } => true,
                     RecordBody::DevEvent {
@@ -849,6 +892,9 @@ fn normalized_generated_record_equal(
     }
     if left.payload() != right.payload() {
         return false;
+    }
+    if is_inject_answer(left) || is_inject_answer(right) {
+        return left.icount() == right.icount() && left.boundary_rip() == right.boundary_rip();
     }
     let normalize_position = match (left.body(), right.body()) {
         (RecordBody::SdkEvent { .. }, RecordBody::SdkEvent { .. }) => true,
@@ -1319,6 +1365,7 @@ where
     let mut records_applied = 0u64;
     let (stop_reason_byte, _) = log.end();
     let expected_reason = stop_reason_from_u8(stop_reason_byte)?;
+    let has_inject = log.canonical().any(|rec| is_inject_answer(&rec));
     let terminal_sdk_target = terminal_sdk_target_for_tail(&log, header.end_icount);
     let frame_mark_records: Vec<_> = log
         .aux()
@@ -2098,8 +2145,17 @@ where
             .push_final_link(slot, &device_sections, header.end_icount, header.end_vns)
             .map_err(|e| ReplayError::Run(format!("{e:?}")))?;
     }
+    let live_icount = counter
+        .read()
+        .map_err(|e| ReplayError::Run(format!("{e:?}")))?;
+    let live_vns = machine_config
+        .clock
+        .vns_from_icount(live_icount)
+        .ok_or_else(|| ReplayError::Run("live end vns conversion overflow".into()))?;
+    validate_inject_end(has_inject, header, live_icount, live_vns, chain.value())?;
     let mut live_end = chain.value();
-    if live_end != header.end_state_hash
+    if !has_inject
+        && live_end != header.end_state_hash
         && terminal_sdk_target.is_some()
         && terminal_sdk_recorded_end_hash_substitution_allowed(
             tail.as_ref(),
@@ -2117,7 +2173,8 @@ where
         // divergence is not hidden by a terminal SDK marker.
         live_end = header.end_state_hash;
     }
-    if live_end != header.end_state_hash
+    if !has_inject
+        && live_end != header.end_state_hash
         && terminal_sdk_target.is_none()
         && expected_reason == StopReason::BudgetReached
         && matches!(
@@ -2255,13 +2312,76 @@ where
         });
     }
 
+    if has_inject {
+        let expected = inject_tuples(&log);
+        let resealed_reader = LogReader::parse(&resealed).map_err(ReplayError::Log)?;
+        if expected != inject_tuples(&resealed_reader) {
+            return Err(ReplayError::Divergence {
+                what: "inject answer tuples",
+                at_icount: live_icount,
+                expected: header.body_hash,
+                got: [0; 32],
+            });
+        }
+    }
     Ok(ReplayOutcome {
         records_applied,
         epoch_hashes_verified: verified as u64,
-        end_icount: header.end_icount,
+        end_icount: if has_inject {
+            live_icount
+        } else {
+            header.end_icount
+        },
         end_state_hash: live_end,
         resealed,
     })
+}
+
+fn inject_tuples(log: &LogReader<'_>) -> Vec<(u64, u64, u32)> {
+    log.canonical()
+        .filter(|rec| is_inject_answer(rec))
+        .map(|rec| {
+            let RecordBody::DevEvent { data, .. } = rec.body() else {
+                unreachable!()
+            };
+            (
+                rec.icount(),
+                rec.boundary_rip(),
+                decode_pio_answer(data).unwrap().1,
+            )
+        })
+        .collect()
+}
+
+fn validate_inject_end(
+    has_inject: bool,
+    header: &Header,
+    live_icount: u64,
+    live_vns: u64,
+    live_hash: [u8; 32],
+) -> Result<(), ReplayError> {
+    if !has_inject {
+        return Ok(());
+    }
+    for (what, expected, got) in [
+        (
+            "end_icount",
+            u64_hash(header.end_icount),
+            u64_hash(live_icount),
+        ),
+        ("end_vns", u64_hash(header.end_vns), u64_hash(live_vns)),
+        ("end_state_hash", header.end_state_hash, live_hash),
+    ] {
+        if expected != got {
+            return Err(ReplayError::Divergence {
+                what,
+                at_icount: live_icount,
+                expected,
+                got,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A u64 packed into the 32-byte divergence slot (LE in the first 8).
@@ -2385,6 +2505,229 @@ mod tests {
         fn write(&mut self, gpa: u64, data: &[u8]) -> Result<(), dh_devices::ctx::MemError> {
             detguest_host::GuestMem::write(self, gpa, data).map_err(|_| dh_devices::ctx::MemError)
         }
+    }
+
+    #[test]
+    fn inject_replay_rejects_position_drift() {
+        for (icount, rip) in [(11, 0), (10, 1)] {
+            let mut writer = LogWriter::new(header());
+            writer.pio_answer(icount, rip, PORT_INJECT, 64).unwrap();
+            let bytes = writer.seal(seal_params()).unwrap();
+            let log = LogReader::parse(&bytes).unwrap();
+            let mut plan = ReplayInjectPlanSource::from_reader(&log).unwrap().plan();
+            use detguest_host::FaultPlan;
+            assert_eq!(plan.decide(7, 1, None).pack(), 64);
+            let error = plan.finish_inject_in(64, 10, 0).unwrap();
+            assert!(matches!(
+                error,
+                ReplayInjectPlanError::PositionMismatch { .. }
+            ));
+            let mut rail = replay_rail(ReplayInjectPlanSource::from_reader(&log).unwrap());
+            attach_detchannel(&mut rail);
+            publish_inject_query(&rail.mem, 7, 1, b"point");
+            pio_out(&mut rail, 9, PORT_INJECT, 7).unwrap();
+            let mut io = [0xa5; 4];
+            assert!(replay_service_exit(
+                &mut rail,
+                10,
+                kvm_ioctls::VcpuExit::IoIn(PORT_INJECT, &mut io)
+            )
+            .is_err());
+            assert_eq!(io, [0xa5; 4]);
+        }
+    }
+    #[test]
+    fn inject_reseal_retains_answer_positions() {
+        let a = log_with_inject_answer(64);
+        let mut writer = LogWriter::new(header());
+        writer.pio_answer(11, 1, PORT_INJECT, 64).unwrap();
+        let b = writer.seal(seal_params()).unwrap();
+        let a = LogReader::parse(&a).unwrap();
+        let b = LogReader::parse(&b).unwrap();
+        assert_ne!(
+            comparable_replay_records_with_options(&a, true),
+            comparable_replay_records_with_options(&b, true)
+        );
+        assert!(!normalized_generated_record_equal(
+            &a.canonical().next().unwrap(),
+            &b.canonical().next().unwrap()
+        ));
+    }
+    #[test]
+    fn inject_logs_never_substitute_recorded_end_hash() {
+        let bytes = log_with_inject_answer(64);
+        let reader = LogReader::parse(&bytes).unwrap();
+        let header = reader.header();
+        // This helper runs before every SDK/HLT accommodation, regardless of tail.
+        for (icount, vns, hash) in [
+            (header.end_icount - 1, header.end_vns, header.end_state_hash),
+            (header.end_icount, header.end_vns + 1, header.end_state_hash),
+            (header.end_icount, header.end_vns, [0x99; 32]),
+        ] {
+            assert!(matches!(
+                validate_inject_end(true, header, icount, vns, hash),
+                Err(ReplayError::Divergence { .. })
+            ));
+        }
+        assert!(validate_inject_end(
+            true,
+            header,
+            header.end_icount,
+            header.end_vns,
+            header.end_state_hash
+        )
+        .is_ok());
+    }
+    fn append_scripted_query(mem: &SharedMem, seq: u32) {
+        let desc = RingId::W.canonical_desc();
+        let mut mem = mem.0.lock().unwrap();
+        let mut bytes = [0; 4];
+        mem.read(CHANNEL_BASE + RingId::W.prod_offset() as u64, &mut bytes)
+            .unwrap();
+        let mut off = u32::from_le_bytes(bytes);
+        for (i, event) in [
+            EventPayload::NameIntern {
+                name_id: seq,
+                name: b"point",
+            },
+            EventPayload::InjectQuery {
+                iseq: seq,
+                name_id: seq,
+            },
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut buf = [0; 128];
+            let n = encode_event(&mut buf, (seq - 1) * 2 + i as u32, 0, 0, event).unwrap();
+            mem.write(
+                CHANNEL_BASE + u64::from(desc.offset) + u64::from(off),
+                &buf[..n],
+            )
+            .unwrap();
+            off += n as u32;
+        }
+        mem.write(
+            CHANNEL_BASE + RingId::W.prod_offset() as u64,
+            &off.to_le_bytes(),
+        )
+        .unwrap();
+    }
+    fn scripted_recorded_answers(suffix: bool) -> (Vec<u8>, Vec<u8>) {
+        use crate::scripted_decisions::{validate, InjectInContext, ScriptedFaultPlan};
+        let mem = channel_mem();
+        let mut host =
+            dh_devices::detchannel::DetChannelHost::new(mem.clone(), ScriptedFaultPlan::default());
+        let values = [64, 0xffff_ffff, 0];
+        let mut entries = values
+            .iter()
+            .map(|&v| dh_proto::v1::DecisionScriptEntry {
+                kind: v & 255,
+                arg: v >> 8,
+            })
+            .collect::<Vec<_>>();
+        if suffix {
+            entries.push(dh_proto::v1::DecisionScriptEntry { kind: 64, arg: 2 });
+        }
+        host.with_inject_plan_mut(|p| p.begin_run(validate(&entries).unwrap()));
+        let mut writer = LogWriter::new(header());
+        let mut device_mem = mem.clone();
+        let mut entropy = dh_devices::entropy::DetEntropy::from_seed([0; 32]);
+        let mut irqs = Vec::new();
+        for (icount, port, value) in [
+            (1, PORT_INIT_LO, CHANNEL_BASE as u32),
+            (2, PORT_INIT_HI, (CHANNEL_BASE >> 32) as u32),
+            (3, PORT_INIT_GO, CHANNEL_SIZE_PAGES),
+        ] {
+            let mut ctx = dh_devices::DevCtx::new(
+                icount,
+                0,
+                &mut writer,
+                &mut device_mem,
+                &mut entropy,
+                &mut irqs,
+            );
+            host.pio_out(port, value, &mut ctx);
+        }
+        {
+            let mut ctx = dh_devices::DevCtx::new(
+                4,
+                0,
+                &mut writer,
+                &mut device_mem,
+                &mut entropy,
+                &mut irqs,
+            );
+            assert_eq!(host.pio_in(PORT_INIT_GO, &mut ctx), 0);
+        }
+        for (i, value) in values.into_iter().enumerate() {
+            let seq = i as u32 + 1;
+            append_scripted_query(&mem, seq);
+            let icount = 10 + i as u64 * 2;
+            {
+                let mut ctx = dh_devices::DevCtx::new(
+                    icount - 1,
+                    0,
+                    &mut writer,
+                    &mut device_mem,
+                    &mut entropy,
+                    &mut irqs,
+                );
+                host.pio_out(PORT_INJECT, seq, &mut ctx);
+            }
+            host.with_inject_plan_mut(|p| {
+                p.begin_inject_in(InjectInContext {
+                    segment_icount: icount,
+                    cumulative_icount: icount,
+                })
+            });
+            let mut ctx = dh_devices::DevCtx::new(
+                icount,
+                0,
+                &mut writer,
+                &mut device_mem,
+                &mut entropy,
+                &mut irqs,
+            );
+            assert_eq!(
+                host.pio_in_checked(PORT_INJECT, &mut ctx, |p, v| p.finish_inject_in(v)),
+                Ok(value)
+            );
+            assert!(ctx.log_fault().is_none());
+            host.with_inject_plan_mut(|p| p.commit_inject_in());
+        }
+        let mut snapshot = Vec::new();
+        host.snapshot(&mut snapshot);
+        assert_eq!(host.with_inject_plan_mut(|p| p.finish_run()).consumed, 3);
+        (writer.seal(seal_params()).unwrap(), snapshot)
+    }
+    #[test]
+    fn scripted_recording_replays_without_script() {
+        let (bytes, _) = scripted_recorded_answers(false);
+        let reader = LogReader::parse(&bytes).unwrap();
+        let source = ReplayInjectPlanSource::from_reader(&reader).unwrap();
+        let mut rail = replay_rail(source);
+        attach_detchannel(&mut rail);
+        for (i, value) in [64, 0xffff_ffff, 0].into_iter().enumerate() {
+            let seq = i as u32 + 1;
+            append_scripted_query(&rail.mem, seq);
+            let icount = 10 + i as u64 * 2;
+            pio_out(&mut rail, icount - 1, PORT_INJECT, seq).unwrap();
+            assert_eq!(pio_in(&mut rail, icount, PORT_INJECT).unwrap(), value);
+        }
+        let resealed = rail.log.seal(seal_params()).unwrap();
+        assert_eq!(
+            inject_tuples(&reader),
+            inject_tuples(&LogReader::parse(&resealed).unwrap())
+        );
+        assert_eq!(bytes, resealed);
+    }
+    #[test]
+    fn unused_script_suffix_does_not_change_log_or_hash_input() {
+        assert_eq!(
+            scripted_recorded_answers(false),
+            scripted_recorded_answers(true)
+        );
     }
 
     fn channel_mem() -> SharedMem {

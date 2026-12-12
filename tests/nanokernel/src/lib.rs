@@ -399,3 +399,8 @@ mod tests {
         );
     }
 }
+
+/// Focused scripted query / frame / pad-gate fixture for worker service tests.
+pub fn scripted_capture_fixture_elf() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/scripted_capture_fixture.elf"))
+}

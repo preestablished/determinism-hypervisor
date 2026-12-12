@@ -317,7 +317,7 @@ pub fn error_to_status(error: DecisionScriptError, slot_id: u64) -> tonic::Statu
         icount: context.position.cumulative_icount,
         code: code.into(),
         decision_script_failure: Some(proto::DecisionScriptFailure {
-            reason: reason as i32,
+            reason: i32::from(reason),
             entry_index: index,
             total,
             consumed,
