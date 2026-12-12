@@ -810,6 +810,7 @@ async fn run_nanokernel_child_with_events(
     let run_started = Instant::now();
     let run = match svc
         .run(Request::new(proto::RunRequest {
+            decision_script: vec![],
             lease: Some(lease.clone()),
             until: Some(proto::run_request::Until::IcountBudget(RUN_BUDGET)),
             hard_icount_cap: 0,
@@ -910,6 +911,7 @@ async fn run_linux_child(
     let run_started = Instant::now();
     let run = match svc
         .run(Request::new(proto::RunRequest {
+            decision_script: vec![],
             lease: Some(lease.clone()),
             until: Some(proto::run_request::Until::FrameBudget(
                 M9_LINUX_CHILD_FRAMES,

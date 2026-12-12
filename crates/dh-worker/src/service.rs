@@ -1120,6 +1120,7 @@ pub fn lease_from_proto(lease: Option<proto::Lease>) -> Result<Lease, Status> {
 
 pub fn slot_error_to_status(e: SlotError) -> Status {
     let detail = proto::ErrorDetail {
+        decision_script_failure: None,
         slot_id: slot_error_id(&e).unwrap_or_default(),
         icount: 0,
         code: slot_error_code(&e).into(),
@@ -3471,6 +3472,7 @@ fn runtime_error_to_status(e: RuntimeError) -> Status {
         RuntimeError::Occupied { .. } => "runtime_occupied",
     };
     let detail = proto::ErrorDetail {
+        decision_script_failure: None,
         slot_id,
         icount: 0,
         code: code.into(),
@@ -4033,6 +4035,7 @@ where
                 runtime.position.frame_counter,
             )?;
             Ok(proto::RunResponse {
+                decision_script_usage: None,
                 reason: proto_stop_reason(outcome.reason),
                 icount: cumulative_icount,
                 vns: cumulative_vns,
@@ -6658,6 +6661,7 @@ mod tests {
         let had_capture = capture.is_some();
         let run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                 hard_icount_cap: 0,
@@ -6740,6 +6744,7 @@ mod tests {
 
         let first_run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(20_000)),
                 hard_icount_cap: 0,
@@ -6765,6 +6770,7 @@ mod tests {
 
         let final_run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(20_000)),
                 hard_icount_cap: 0,
@@ -8196,6 +8202,7 @@ mod tests {
             );
             let first = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(20_000)),
                     hard_icount_cap: 0,
@@ -8222,6 +8229,7 @@ mod tests {
 
             let second = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(30_000)),
                     hard_icount_cap: 0,
@@ -8332,6 +8340,7 @@ mod tests {
 
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8387,6 +8396,7 @@ mod tests {
                 .into_inner();
             let frame_budget_run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: frame_budget_created.lease,
                     until: Some(proto::run_request::Until::FrameBudget(1)),
                     hard_icount_cap: 10_000_000,
@@ -8456,6 +8466,7 @@ mod tests {
 
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8523,6 +8534,7 @@ mod tests {
             let lease = created.lease.unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8595,6 +8607,7 @@ mod tests {
             let beacon = detguest_wire::record::EventKind::Beacon as u32;
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::NextSdkEvent(
                         proto::NextSdkEvent {
@@ -8683,6 +8696,7 @@ mod tests {
             let lease = created.lease.unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8852,6 +8866,7 @@ mod tests {
             let lease = restored.lease.unwrap();
             let err = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8876,6 +8891,7 @@ mod tests {
                 .into_inner();
             let lease = restored.lease.unwrap();
             svc.run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                 hard_icount_cap: 0,
@@ -8929,6 +8945,7 @@ mod tests {
 
             let err = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -8996,6 +9013,7 @@ mod tests {
 
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -9121,6 +9139,7 @@ mod tests {
             let lease = restored.lease.unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(10_000_000)),
                     hard_icount_cap: 0,
@@ -9245,6 +9264,7 @@ mod tests {
             let lease = restored.lease.unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(50_000)),
                     hard_icount_cap: 0,
@@ -9361,6 +9381,7 @@ mod tests {
             let lease = restored.lease.unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(50_000)),
                     hard_icount_cap: 0,
@@ -9493,6 +9514,7 @@ mod tests {
 
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(100_000)),
                     hard_icount_cap: 0,
@@ -9645,6 +9667,7 @@ mod tests {
 
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(100_000)),
                     hard_icount_cap: 0,
@@ -9886,6 +9909,7 @@ mod tests {
                 .unwrap();
             let run = svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(lease.clone()),
                     until: Some(proto::run_request::Until::IcountBudget(run_budget)),
                     hard_icount_cap: 0,

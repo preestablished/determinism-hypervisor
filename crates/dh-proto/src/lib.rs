@@ -21,7 +21,7 @@ pub mod v1 {
     // tonic codegen returns `Result<_, tonic::Status>` from every service
     // method; clippy 0.1.98 flags the 176-byte Err variant in that generated
     // code. Not ours to shrink (dh-worker carries the same crate-level allow).
-    #![allow(clippy::result_large_err)]
+    #![allow(clippy::result_large_err, clippy::double_must_use)]
     tonic::include_proto!("determinism.hypervisor.v1");
 }
 
@@ -113,6 +113,7 @@ mod tests {
 
         // §2.4 RunRequest: frame_budget arm (field 8) + capture + hard cap.
         let req = v1::RunRequest {
+            decision_script: vec![],
             lease: Some(sample_lease()),
             until: Some(run_request::Until::FrameBudget(60)),
             hard_icount_cap: 0,
@@ -300,6 +301,7 @@ mod tests {
 
         // §2.9 ErrorDetail.
         let detail = v1::ErrorDetail {
+            decision_script_failure: None,
             slot_id: 4,
             icount: 1_000_000,
             code: "stale_lease".into(),
@@ -308,6 +310,64 @@ mod tests {
             v1::ErrorDetail::decode(detail.encode_to_vec().as_slice()).unwrap(),
             detail
         );
+    }
+
+    #[test]
+    fn decision_script_message_roundtrip() {
+        use prost::Message;
+        let entry = v1::DecisionScriptEntry {
+            kind: 255,
+            arg: 0x00ff_ffff,
+        };
+        let request = v1::RunRequest {
+            decision_script: vec![entry.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            v1::RunRequest::decode(request.encode_to_vec().as_slice()).unwrap(),
+            request
+        );
+        let stream = v1::RunWithFrameCaptureRequest {
+            decision_script: vec![entry],
+            ..Default::default()
+        };
+        assert_eq!(
+            v1::RunWithFrameCaptureRequest::decode(stream.encode_to_vec().as_slice()).unwrap(),
+            stream
+        );
+        let response = v1::RunResponse {
+            decision_script_usage: Some(v1::DecisionScriptUsage {
+                total: 3,
+                consumed: 1,
+                unused: 2,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            v1::RunResponse::decode(response.encode_to_vec().as_slice()).unwrap(),
+            response
+        );
+        for index in [None, Some(0), Some(3)] {
+            let detail = v1::ErrorDetail {
+                slot_id: 4,
+                icount: 117,
+                code: "DECISION_SCRIPT_EXHAUSTED".into(),
+                decision_script_failure: Some(v1::DecisionScriptFailure {
+                    reason: 1,
+                    entry_index: index,
+                    total: 3,
+                    consumed: 3,
+                    iseq: Some(42),
+                    name_id: Some(7),
+                    point_name: "choice".into(),
+                    segment_icount: 17,
+                }),
+            };
+            assert_eq!(
+                v1::ErrorDetail::decode(detail.encode_to_vec().as_slice()).unwrap(),
+                detail
+            );
+        }
     }
 
     /// Codegen skeleton end-to-end pin (bead v8p): prost message round-trip

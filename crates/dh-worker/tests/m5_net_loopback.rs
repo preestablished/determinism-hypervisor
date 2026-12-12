@@ -89,6 +89,7 @@ fn linux_pvblk_io_loopback_records_and_replays() -> TestResult<()> {
         let run = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(LINUX_IO_FRAMES)),
                 hard_icount_cap: LINUX_FRAME_HARD_CAP,

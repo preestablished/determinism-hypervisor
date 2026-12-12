@@ -401,6 +401,7 @@ fn m9_linux_record_replay_evidence(
         let run = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(
                     M9_LINUX_CORPUS_FRAMES,

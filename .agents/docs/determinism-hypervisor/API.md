@@ -243,6 +243,34 @@ message RunRequest {
   uint64 hard_icount_cap   = 6;   // safety net for goal/sdk/frame waits; 0 ⇒ worker default (10e9)
   CaptureSpec capture      = 7;   // optional: extract features/framebuffer at the stop
                                   //   boundary (capture engine, ARCHITECTURE §6.10)
+  repeated DecisionScriptEntry decision_script = 9;
+}
+message DecisionScriptEntry {
+  uint32 kind = 1;
+  uint32 arg = 2;
+}
+message DecisionScriptUsage {
+  uint32 total = 1;
+  uint32 consumed = 2;
+  uint32 unused = 3;
+}
+message DecisionScriptFailure {
+  enum Reason {
+    DECISION_SCRIPT_FAILURE_REASON_UNSPECIFIED = 0;
+    DECISION_SCRIPT_FAILURE_REASON_EXHAUSTED = 1;
+    DECISION_SCRIPT_FAILURE_REASON_QUERY_INVALID = 2;
+    DECISION_SCRIPT_FAILURE_REASON_INVALID = 3;
+    DECISION_SCRIPT_FAILURE_REASON_NO_DETCHANNEL = 4;
+    DECISION_SCRIPT_FAILURE_REASON_TOO_LONG = 5;
+  }
+  Reason reason = 1;
+  optional uint32 entry_index = 2;
+  uint32 total = 3;
+  uint32 consumed = 4;
+  optional uint32 iseq = 5;
+  optional uint32 name_id = 6;
+  string point_name = 7;
+  uint64 segment_icount = 8;
 }
 message NextSdkEvent {
   optional uint32 stream = 1;     // detchannel EventKind filter (guest-sdk API.md §3.1);
@@ -280,6 +308,7 @@ message RunResponse {
   bytes feature_bytes    = 7;          // ranges packed in request order
   bytes fb_lz4           = 8;          // lz4-compressed framebuffer pixels
   FbInfo fb_info         = 9;
+  DecisionScriptUsage decision_script_usage = 10;
 }
 enum StopReason {
   STOP_UNSPECIFIED = 0; BUDGET_REACHED = 1; GOAL_SATISFIED = 2; NEXT_SDK_EVENT = 3;
@@ -426,6 +455,7 @@ message RunWithFrameCaptureRequest {
                                        //   the budget until arms are taken literally
                                        //   (mirroring Run); the field is reserved
                                        //   for a future event-driven until arm.
+  repeated DecisionScriptEntry decision_script = 5;
 }
 message FrameCaptureEvent {
   oneof msg {
@@ -542,7 +572,7 @@ gRPC status codes: `FAILED_PRECONDITION` (wrong slot state / stale lease),
 **reserved exclusively for determinism violations** (verification divergence,
 boundary-engine overshoot); callers must treat `DATA_LOSS` as P0 and page a human.
 Error details carry a `dh.ErrorDetail` proto with `slot_id`, `icount`, and a
-machine-readable `code`.
+machine-readable `code`, and optional `decision_script_failure`.
 
 ### 2.10 Quiesce (Phase 8, optional)
 
@@ -811,3 +841,31 @@ manifest:
 - `state_hash` equality between two snapshots (as returned in `TakeSnapshotResponse`
   and persisted in node attrs) does NOT imply ref equality (different parents can
   converge); dedup-by-state is state-scorer's job, not the store's, not ours.
+
+### Scripted decisions (Run and RunWithFrameCapture)
+
+This is a breaking API behavior change: omitted choices no longer silently
+Proceed. Rebuild clients against the schema. Each serviced INJECT query consumes
+the next explicit entry of this call, independent of name and guest sequence.
+An empty script works until the first query. At most 65,536 entries are allowed:
+Proceed is kind=0,arg=0; workload kinds are 64..255 with a 24-bit argument.
+Invalid encodings return INVALID_ARGUMENT with DECISION_SCRIPT_INVALID before
+actor mutation. A nonempty script without detchannel returns FAILED_PRECONDITION
+with DECISION_SCRIPT_NO_DETCHANNEL and leaves the slot Paused.
+
+Exhaustion returns FAILED_PRECONDITION / DECISION_SCRIPT_EXHAUSTED; malformed
+queries return FAILED_PRECONDITION / DECISION_QUERY_INVALID. Raw prost ErrorDetail
+bytes in Status.details carry DecisionScriptFailure, accepted counts, optional
+entry/query identities, cumulative icount and the nested segment_icount. Neither
+failure completes the IN. The slot becomes Faulted: Destroy and Restore before
+retrying. Streaming emits the typed error without Done. Existing log/determinism
+errors retain DATA_LOSS and unrelated capture/cancellation lifecycle is unchanged.
+
+Every successful stop reports total/consumed/unused, including zero counts.
+Unused entries are discarded on every exit; callers explicitly resubmit a suffix
+for continuation. Restore and fork never inherit a script. Seal and snapshot at
+each successful Run boundary for independently replayable segments. Replay uses
+only canonical logged PIO_ANSWER records, with exact answer timing and live end
+checks for INJECT logs. Scripts never enter snapshots or state hash inputs.
+Rollback requires a coordinated schema/code revert; destroy faulted slots first.
+DHILOG, EVTC and snapshot encodings are unchanged.

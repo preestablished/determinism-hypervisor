@@ -436,6 +436,7 @@ async fn run_snapshot_destroy(
     let lease = slot.lease.clone();
     let run = match client
         .run(proto::RunRequest {
+            decision_script: vec![],
             lease: Some(slot.lease.clone()),
             until: Some(proto::run_request::Until::IcountBudget(RUN_BUDGET)),
             hard_icount_cap: 0,
