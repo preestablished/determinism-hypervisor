@@ -1,0 +1,131 @@
+{
+  "timeout_seconds_per_generation": 1800,
+  "outer_terminating_deadline": null,
+  "poll_interval_seconds_max": 45,
+  "provider_retries": 0,
+  "packet_splits": 0,
+  "native_subagent_replacements": 0,
+  "phases": [
+    {
+      "phase": "proposals",
+      "prompt": "proposal-packet.md",
+      "prompt_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185",
+      "timeout_seconds": 1800,
+      "new_output_directory": "proposals/pass-1",
+      "seats": [
+        {
+          "seat": "opus",
+          "route": "claude",
+          "status": "complete",
+          "requested_model": "opus",
+          "reported_model": "claude-opus-5-5",
+          "duration_seconds": 293.08,
+          "report": "proposals/pass-1/opus/response.md",
+          "metadata": "proposals/pass-1/opus/metadata.json"
+        },
+        {
+          "seat": "sol",
+          "route": "codex",
+          "status": "complete",
+          "requested_model": "gpt-6.1-sol",
+          "reported_model": null,
+          "duration_seconds": 220.22,
+          "report": "proposals/pass-1/sol/response.md",
+          "metadata": "proposals/pass-1/sol/metadata.json"
+        },
+        {
+          "seat": "grok",
+          "route": "grok (native)",
+          "status": "complete",
+          "requested_model": "grok-4.7",
+          "reported_model": null,
+          "duration_seconds": 816.34,
+          "report": "proposals/pass-1/grok/response.md",
+          "metadata": "proposals/pass-1/grok/metadata.json"
+        }
+      ]
+    },
+    {
+      "phase": "refinement",
+      "prompt": "refinement/packet.md",
+      "prompt_sha256": "c3eb0869bdee67047d451ad890dadfe7499de89392b43b4a390739921255c2ed",
+      "timeout_seconds": 1800,
+      "new_output_directory": "refinement/pass-1",
+      "seats": [
+        {
+          "seat": "opus",
+          "route": "claude",
+          "status": "complete",
+          "requested_model": "opus",
+          "reported_model": "claude-opus-5-5",
+          "duration_seconds": 233.67,
+          "report": "refinement/pass-1/opus/response.md",
+          "metadata": "refinement/pass-1/opus/metadata.json"
+        },
+        {
+          "seat": "sol",
+          "route": "codex",
+          "status": "complete",
+          "requested_model": "gpt-6.1-sol",
+          "reported_model": null,
+          "duration_seconds": 381.72,
+          "report": "refinement/pass-1/sol/response.md",
+          "metadata": "refinement/pass-1/sol/metadata.json"
+        },
+        {
+          "seat": "grok",
+          "route": "grok (native)",
+          "status": "complete",
+          "requested_model": "grok-4.7",
+          "reported_model": null,
+          "duration_seconds": 775.28,
+          "report": "refinement/pass-1/grok/response.md",
+          "metadata": "refinement/pass-1/grok/metadata.json"
+        }
+      ]
+    },
+    {
+      "phase": "focused_refinement",
+      "prompt": "refinement/focused-packet.md",
+      "prompt_sha256": "58b0049b846cb7c78d06340f9fc9d400100050cc06f2778c7b2202a1f917afde",
+      "timeout_seconds": 1800,
+      "new_output_directory": "refinement/focused-pass-2",
+      "seats": [
+        {
+          "seat": "opus",
+          "route": "claude",
+          "status": "complete",
+          "requested_model": "opus",
+          "reported_model": "claude-opus-5-5",
+          "duration_seconds": 95.74,
+          "report": "refinement/focused-pass-2/opus/response.md",
+          "metadata": "refinement/focused-pass-2/opus/metadata.json"
+        },
+        {
+          "seat": "sol",
+          "route": "codex",
+          "status": "complete",
+          "requested_model": "gpt-6.1-sol",
+          "reported_model": null,
+          "duration_seconds": 46.73,
+          "report": "refinement/focused-pass-2/sol/response.md",
+          "metadata": "refinement/focused-pass-2/sol/metadata.json"
+        },
+        {
+          "seat": "grok",
+          "route": "grok (native)",
+          "status": "complete",
+          "requested_model": "grok-4.7",
+          "reported_model": null,
+          "duration_seconds": 577.87,
+          "report": "refinement/focused-pass-2/grok/response.md",
+          "metadata": "refinement/focused-pass-2/grok/metadata.json"
+        }
+      ]
+    }
+  ],
+  "planning_status": "Blocked",
+  "blockers": [
+    "B1: required guest-sdk fixture deliverable has no accepted immutable source pin/build evidence yet"
+  ]
+}

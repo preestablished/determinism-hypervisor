@@ -1,0 +1,32 @@
+{
+  "Fable": {
+    "accepted": 13,
+    "partially accepted": 4,
+    "rejected": 0,
+    "deferred": 0
+  },
+  "Astra": {
+    "accepted": 13,
+    "partially accepted": 2,
+    "rejected": 0,
+    "deferred": 0
+  },
+  "Focused Sol": {
+    "accepted": 2,
+    "partially accepted": 0,
+    "rejected": 0,
+    "deferred": 0
+  },
+  "Focused Opus": {
+    "accepted": 12,
+    "partially accepted": 4,
+    "rejected": 0,
+    "deferred": 0
+  },
+  "Focused Grok": {
+    "accepted": 12,
+    "partially accepted": 3,
+    "rejected": 1,
+    "deferred": 0
+  }
+}

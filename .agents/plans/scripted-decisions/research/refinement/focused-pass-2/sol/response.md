@@ -1,0 +1,18 @@
+The corrected design is coherent on the embedded evidence. It preserves actor/device ownership, the existing SDK `FaultPlan` interface and the separate log-owned replay device.
+
+| Coverage | Plan location | Verification |
+|---|---|---|
+| Checked boundary | 02, D/W | Existing direct `pio_in` remains intact. Recording checks only PORT_INJECT, stages the candidate answer, validates it and checks log failure before filling IO bytes. Rejection produces no accepted PIO_ANSWER or guest reentry. Other detcall ports retain their behavior. |
+| Typed fail-closed flow | 01; 02, W | Exhaustion/query errors remain sticky and are inspected in the inner Err arm after bus/log ownership returns, before the generic mapper. Raw-prost `ErrorDetail` matches the supplied `slot_error_to_status` and `runtime_status_detail` convention. Decision failures return FAILED_PRECONDITION and fault the slot; invalid requests fail before mutation. |
+| Lifecycle and restore | 01; 02 lifecycle matrix; 05 | The outer wrapper clears script state on every return while preserving unrelated setup, capture and cancellation behavior. Successful early stops report unused entries. Restore creates an inactive plan; the pending-OUT regression explicitly installs a new script. The supplied production flow requires no surviving active cursor or shared factory state. |
+| Strict occurrence matching | 01 | Each valid query answered by IN consumes exactly the next entry. Names and iseq remain diagnostic, including repeated names, unresolved names and nonzero restored iseq. Empty scripts exhaust on the first query; omitted scripts introduce no default mode. |
+| No-script replay and prefix equality | 02 replay; 04 | Replay uses canonical DHILOG answers through its separate concrete device/factory. Script state stays outside snapshots and hashes. Equal Run segmentation with full scripts differing only in unused suffixes directly tests prefix hash neutrality. |
+| Bootstrap and behavioral gates | 04 | Ready is filtered for the expected unit/region. Startup PAD_SET occurs once at restored **segment icount 1**, is omitted for the zero-query case and is never reinjected on continuation or replay. Mid-path empty-script and explicit suffix-resubmission tests expose retention. Faulted API assertions, synthetic IO checks and device log assertions use appropriate separate seams. |
+| Replay acceptance | 04 | A and B are each recorded once, then each sealed log is replayed **20 separate times**, requiring all 40 matching completion hashes. The focused command has no reduced-count override. Exact test-presence checks, architecture rejection, workspace-relative fixture resolution and reserved-core validation prevent empty or skipped acceptance. |
+| SDK fixture and handoff | 03–05 | The clean-room fixture is built from a clean, pinned SDK source revision, with verified artifact digests and an output-owned private image workspace. The explicit 132-byte layout, seeded FNV equation and literal goldens close the publication contract. Order remains SDK acceptance/delivery → actual pin across all lanes → hypervisor T acceptance; local C/D/W can proceed independently. ARM dependency placement supports the pure tests. |
+
+**No unresolved local material findings.**
+
+**B1 remains intentionally blocking:** the complete SDK fixture deliverable has no usable immutable pin yet. SDK owner acceptance, delivered source and build evidence, followed by the hypervisor pin, are required to clear it. Panel agreement cannot substitute for that delivery.
+
+This is constructive verification of the supplied plan and evidence; no implementation or test execution is claimed.

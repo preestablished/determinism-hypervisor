@@ -1,0 +1,30 @@
+{
+  "seat": "grok",
+  "requested_model": "grok-4.7",
+  "status": "complete",
+  "started_at": "2026-12-12T05:03:56.064989+00:00",
+  "prompt_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185",
+  "reported_model": null,
+  "command": [
+    "grok",
+    "--model",
+    "grok-4.7",
+    "--reasoning-effort",
+    "high",
+    "--tools",
+    "",
+    "--no-memory",
+    "--no-subagents",
+    "--no-plan",
+    "--disable-web-search",
+    "--permission-mode",
+    "dontAsk",
+    "--output-format",
+    "json",
+    "--single",
+    "<prompt>"
+  ],
+  "exit_code": 0,
+  "usage_models": [],
+  "duration_seconds": 816.34
+}

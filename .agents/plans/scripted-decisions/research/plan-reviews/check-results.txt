@@ -1,0 +1,13 @@
+Actual command: python3 .agents/plans/scripted-decisions/research/plan-reviews/check-plan.py
+Exit code: 0
+Output copied from completed check invocation:
+PASS: six numbered files, 30 active-document links, containment/privacy/whitespace
+PASS: application context and confirmation digest
+PASS: original and expanded source inventories; immutable reviews/snapshot.sha
+PASS: 347 source quotation lines match the cited actual files/lines
+PASS: every Fable/Astra finding has exactly one disposition
+PASS: independent arithmetic recomputation of A/B golden vectors
+PASS: nine live acceptance names and cross-file API/test consistency
+PASS: only plan files dirty; read-only SDK clean; git diff --check
+PASS: six completed timeout-1800 CLI responses, two immutable packet parts, all 66 dispositions/counts, final inventory and redaction ledger
+Additional final scan: all plan artifacts contain no absolute host paths or local account identity.

@@ -1,0 +1,104 @@
+{
+  "status": "complete",
+  "plan_status": "Ready",
+  "packet_parts": {
+    "contract-worker": {
+      "packet_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2",
+      "packet_bytes": 74352,
+      "timeout_seconds": 1800,
+      "background": true,
+      "polled_to_completion": true,
+      "output_directory": "contract-worker-pass-1",
+      "seats": {
+        "opus": {
+          "status": "complete",
+          "route": "claude",
+          "requested_model": "opus",
+          "reported_model": "claude-opus-5-5",
+          "response": "contract-worker-pass-1/opus/response.md",
+          "response_sha256": "424e8f9d7c119d89eb78bdcde605071e53e86442c847d30b5ff0046d4105d59d",
+          "duration_seconds": 173.44,
+          "exit_code": 0
+        },
+        "sol": {
+          "status": "complete",
+          "route": "codex",
+          "requested_model": "gpt-6.1-sol",
+          "reported_model": null,
+          "response": "contract-worker-pass-1/sol/response.md",
+          "response_sha256": "5d4fa9ffbe40650a785e2c4881fdc9d5e36f962b3602aec474b01ff5c8bf778c",
+          "duration_seconds": 77.86,
+          "exit_code": 0
+        },
+        "grok": {
+          "status": "complete",
+          "route": "grok",
+          "requested_model": "grok-4.7",
+          "reported_model": null,
+          "response": "contract-worker-pass-1/grok/response.md",
+          "response_sha256": "50200461947ae4e8c5772c1004e1113e91a08efac6e6d80e7a369d2ad1859f36",
+          "duration_seconds": 687.43,
+          "exit_code": 0
+        }
+      }
+    },
+    "fixture-gates": {
+      "packet_sha256": "a9dbacb70e194c2d72e34c15056e24bf8d66320e1386be62ecfc80bdaac35f47",
+      "packet_bytes": 81388,
+      "timeout_seconds": 1800,
+      "background": true,
+      "polled_to_completion": true,
+      "output_directory": "fixture-gates-pass-1",
+      "seats": {
+        "opus": {
+          "status": "complete",
+          "route": "claude",
+          "requested_model": "opus",
+          "reported_model": "claude-opus-5-5",
+          "response": "fixture-gates-pass-1/opus/response.md",
+          "response_sha256": "2f01d59d0e4fc252f1b03599ff79170d65a8f71584deb18721d4f19a523d8414",
+          "duration_seconds": 160.91,
+          "exit_code": 0
+        },
+        "sol": {
+          "status": "complete",
+          "route": "codex",
+          "requested_model": "gpt-6.1-sol",
+          "reported_model": null,
+          "response": "fixture-gates-pass-1/sol/response.md",
+          "response_sha256": "ce883558fba1169a98c7d81afa576c3a4f8a65f2d9fdaeeeccec5a29b46f33a4",
+          "duration_seconds": 115.51,
+          "exit_code": 0
+        },
+        "grok": {
+          "status": "complete",
+          "route": "grok",
+          "requested_model": "grok-4.7",
+          "reported_model": null,
+          "response": "fixture-gates-pass-1/grok/response.md",
+          "response_sha256": "3af4a73d6f49cbdab681f2aef988295762ee8f413105e39c78171cc12d9d6926",
+          "duration_seconds": 654.09,
+          "exit_code": 0
+        }
+      }
+    }
+  },
+  "splits": 1,
+  "retries": 0,
+  "usage_exhaustion_replacements": 0,
+  "native_subagents": 0,
+  "helper": "implementation-plan/scripts/panel.py imported unchanged by research/native-panel.py for native Grok transport",
+  "invocation_options": [
+    "run",
+    "--timeout",
+    "1800"
+  ],
+  "doctor": "all three subscription routes ready before launch",
+  "findings_dispositions": "../dispositions.md",
+  "counts": "../counts.json",
+  "reviewed_snapshot_inventory": "snapshot-inventory.json",
+  "final_snapshot_inventory": "../../final-plan-inventory.json",
+  "post_review_changes": "Every accepted focused finding is source-verified/disposed in ../dispositions.md and folded into numbered files. The exact reviewed packets remain unchanged; the final inventory also includes corrections and provenance added after review. No claim that final edits were reviewed in another round.",
+  "unresolved_blockers": [],
+  "actual_source_or_live_tests_run": false
+}

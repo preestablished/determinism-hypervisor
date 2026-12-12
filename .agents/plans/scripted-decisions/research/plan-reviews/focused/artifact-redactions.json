@@ -1,0 +1,58 @@
+[
+  {
+    "path": "contract-worker-pass-1/grok/stdout.jsonl",
+    "original_sha256": "1e5448ee726aea4545b43fa32e41c10fcf404118470a1c5a942bcf2941f33fab",
+    "redacted_sha256": "830fad7aca05554a7fc3edb57f2a248e0a727fc8cbc1e76403cd138e05af455f",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": "json"
+  },
+  {
+    "path": "contract-worker-pass-1/opus/stdout.jsonl",
+    "original_sha256": "df8410acd89f7e560ea103cb84e3d9769c2ebf1cf235ed3a84e01ce1bc2ad8d4",
+    "redacted_sha256": "3f117389c5dafac0a2860421f8c1d7e24d55e7d10f0a1506f9e95cc527bc1a0b",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": "json"
+  },
+  {
+    "path": "fixture-gates-pass-1/grok/stdout.jsonl",
+    "original_sha256": "fa38e7905b289b8a9e608672799ab86b510de3023811fde0296f5fc08ad00969",
+    "redacted_sha256": "6f0afbd4d0cfe11bf72296594941d7e897f0abd907e4b1447968a20232ebb77d",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": "json"
+  },
+  {
+    "path": "fixture-gates-pass-1/grok/response.md",
+    "original_sha256": "e6fffd532ad0893fa4ac3a5388168e15cf2e2ab05b5e751f8b2f1c41bba65167",
+    "redacted_sha256": "3af4a73d6f49cbdab681f2aef988295762ee8f413105e39c78171cc12d9d6926",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": null
+  },
+  {
+    "path": "fixture-gates-pass-1/opus/stdout.jsonl",
+    "original_sha256": "3f7ab44d7ec49d103b8d05908ee48983d5fcbeabd70cd5d9290d14d8a5c7b3bd",
+    "redacted_sha256": "c04a6ba9ef8cbd50c292c0b079e2f51386de031fdcf92b76e830191056f257f2",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": "json"
+  },
+  {
+    "path": "fixture-gates-pass-1/opus/response.md",
+    "original_sha256": "153e474a7179b27b79f6f5e0dd8e9106a79e12e1ee3767d3f50e6b059c5c2f23",
+    "redacted_sha256": "2f01d59d0e4fc252f1b03599ff79170d65a8f71584deb18721d4f19a523d8414",
+    "reason": "Remove incidental host/workspace paths and serialized-position labels; response findings/model evidence retained. Earlier redactions without a persisted pre-redaction digest are explicitly marked null.",
+    "format": null
+  },
+  {
+    "path": "contract-worker-run.log",
+    "original_sha256": null,
+    "redacted_sha256": "56b1e381f286106257b470925a5e83ccb42c5908fd98bfac8e2498e60ff339fc",
+    "reason": "Normalize helper-reported output paths to repository-relative paths. Pre-redaction digest was not persisted.",
+    "format": "jsonl"
+  },
+  {
+    "path": "fixture-gates-run.log",
+    "original_sha256": null,
+    "redacted_sha256": "d8f65be126003c492e384238edbd462cf3e0822a97c8ad700c14b046b118817f",
+    "reason": "Normalize helper-reported output paths to repository-relative paths. Pre-redaction digest was not persisted.",
+    "format": "jsonl"
+  }
+]

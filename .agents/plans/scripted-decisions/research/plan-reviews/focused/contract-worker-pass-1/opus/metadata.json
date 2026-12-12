@@ -1,0 +1,28 @@
+{
+  "seat": "opus",
+  "requested_model": "opus",
+  "status": "complete",
+  "started_at": "2026-12-12T06:08:05.087015+00:00",
+  "prompt_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2",
+  "reported_model": "claude-opus-5-5",
+  "command": [
+    "claude",
+    "--safe-mode",
+    "--print",
+    "--model",
+    "opus",
+    "--effort",
+    "high",
+    "--tools",
+    "",
+    "--no-session-persistence",
+    "--verbose",
+    "--output-format",
+    "json"
+  ],
+  "exit_code": 0,
+  "usage_models": [
+    "claude-opus-5-5"
+  ],
+  "duration_seconds": 173.44
+}
