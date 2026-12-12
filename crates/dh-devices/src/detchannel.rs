@@ -550,9 +550,10 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
         self.channel.as_ref()
     }
 
-    /// Observe the INJECT responder's plan inside a bounded mutable borrow.
-    /// Replay uses this immediately after an INJECT `IN` to turn infallible
-    /// `FaultPlan` cursor failures into typed verifier diagnostics.
+    /// Access the INJECT responder's plan inside a bounded mutable borrow.
+    /// Recording sequences script installation, attempt validation/commit and
+    /// cleanup through this access point; replay inspects cursor failures for
+    /// typed verifier diagnostics after an INJECT `IN`.
     pub fn with_inject_plan_mut<R>(&mut self, f: impl FnOnce(&mut P) -> R) -> R {
         f(self.responder.plan_mut())
     }

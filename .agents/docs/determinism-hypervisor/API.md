@@ -569,7 +569,7 @@ Plus `/healthz` and `/metrics` on HTTP 7401 (MAP.md convention) — not gRPC.
 ### 2.9 Error model
 
 gRPC status codes: `FAILED_PRECONDITION` (wrong slot state / stale lease, or
-scripted-decision runtime failures that fault the slot; §2.11),
+scripted-decision failures; see §2.11 for reason-specific slot states),
 `NOT_FOUND` (unknown snapshot ref / image hash), `RESOURCE_EXHAUSTED` (no free slots),
 `INVALID_ARGUMENT` (schema violations, past-icount injection), `DATA_LOSS` —
 **reserved for determinism and boundary-execution failures** (verification

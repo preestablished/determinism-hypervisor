@@ -704,6 +704,7 @@ fn linux_scripted_decisions_dhilog_replays_20x() {
             let Some((r, rt)) = setup() else {
                 return;
             };
+            atomic_json("fixture.json", &r.metadata).unwrap();
             rt.block_on(async {
                 let mut recordings = Vec::new();
                 let mut scripts = serde_json::Map::new();
@@ -737,7 +738,6 @@ fn linux_scripted_decisions_dhilog_replays_20x() {
                         "replays": replays
                     }));
                 }
-                atomic_json("fixture.json", &r.metadata).unwrap();
                 atomic_json("evidence.json", &json!({
                 "schema_version": 1,
                 "sdk_revision": r.metadata["sdk_revision"],
