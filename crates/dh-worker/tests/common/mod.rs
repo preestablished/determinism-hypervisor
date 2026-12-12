@@ -1159,7 +1159,10 @@ pub fn acceptance_slot_cores(cores: Vec<u32>, minimum: usize) -> TestResult<Vec<
         return Err("KVM must be readable and writable".into());
     }
     if cores.len() < minimum {
-        return Err("not enough reserved slot cores".into());
+        return Err(format!(
+            "reserved slot cores: need at least {minimum}, got {}",
+            cores.len()
+        ));
     }
     let online = std::fs::read_to_string("/sys/devices/system/cpu/online")
         .map_err(|_| "online core list unavailable")?;
@@ -1176,11 +1179,15 @@ pub fn acceptance_slot_cores(cores: Vec<u32>, minimum: usize) -> TestResult<Vec<
         .ok_or("invalid process affinity")?
         .into_iter()
         .collect::<BTreeSet<_>>();
-    if cores
+    let missing: Vec<_> = cores
         .iter()
-        .any(|c| !online.contains(c) || !allowed.contains(c))
-    {
-        return Err("reserved cores are outside online/allowed intersection".into());
+        .copied()
+        .filter(|c| !online.contains(c) || !allowed.contains(c))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "reserved cores outside online/allowed intersection: {missing:?}"
+        ));
     }
     Ok(cores)
 }

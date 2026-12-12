@@ -415,8 +415,8 @@ message Divergence {
 // Server-streaming frame extraction during a run: one CapturedFrame per FRAME_MARK
 // observed, then a terminal RunResponse. Capture-neutral (normative): the capture
 // MUST NOT perturb execution, the DHILOG, or the state hash — a capture run and a
-// no-capture run of the same (snapshot, inputs) produce identical refs and epoch
-// hashes (CI-tested). Backpressure: if the stream consumer stalls, the worker holds
+// no-capture run of the same (snapshot, inputs, decision_script) produce identical
+// refs and epoch hashes (CI-tested). Backpressure: if the stream consumer stalls, the worker holds
 // the vCPU paused at the FRAME_MARK boundary; it never drops frames. Cancelling the
 // stream ends the run AT the next FRAME_MARK (a Pause-equivalent stop: slot PAUSED_S
 // at a deterministic icount, normal final hash link) — the interactive-Stop path;
@@ -495,11 +495,13 @@ message WatchSlotsRequest {}
 message SlotEvent { SlotInfo slot = 1; }   // emitted on every state transition
 
 // ---- error model (§2.9) ----
-// gRPC status codes: FAILED_PRECONDITION (wrong slot state / stale lease),
+// gRPC status codes: FAILED_PRECONDITION (wrong slot state / stale lease, or
+// scripted-decision runtime failures that fault the slot; see API.md §2.11),
 // NOT_FOUND (unknown snapshot ref / image hash), RESOURCE_EXHAUSTED (no free
 // slots), INVALID_ARGUMENT (schema violations, past-icount injection),
-// DATA_LOSS — reserved exclusively for determinism violations; callers treat
-// it as P0 and page a human. Status details carry this ErrorDetail (API.md
+// DATA_LOSS — determinism and boundary-execution failures, including streaming
+// frame-hook extraction failures; callers treat it as P0 and page a human.
+// Status details carry this ErrorDetail (API.md
 // §2.9 writes it as `dh.ErrorDetail`; it lives in this package — field
 // numbers are pinned here, not in API.md).
 message ErrorDetail {

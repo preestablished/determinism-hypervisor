@@ -5,20 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
-from scripted_decisions_fixture import validate as validate_fixture
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-
-
-def unique(pairs):
-    data = {}
-    for key, value in pairs:
-        require(key not in data, 'duplicate evidence field')
-        data[key] = value
-    return data
+from scripted_decisions_fixture import require, unique, validate as validate_fixture
 
 
 def digest(value, size=64):
@@ -39,7 +26,6 @@ def validate(data, fixture, reserved_spec='2-5'):
     require(all(type(value) is bool for value in data['capabilities'].values()), 'capabilities must be booleans')
     require(data['capabilities'] == {'kvm_rw': True, 'dirty_ring': True, 'retired_counter': True}, 'invalid scripted evidence metadata')
     require(fixture['sdk_revision'] == data['sdk_revision'], 'prepared fixture revision mismatch')
-    require(len(fixture['artifacts']) == 2 and {a['filename'] for a in fixture['artifacts']} == {'bzImage', 'initramfs.cpio'}, 'invalid prepared artifact set')
     expected = {a['filename']: a['sha256'] for a in fixture['artifacts']}
     observed = {a['filename']: a['sha256'] for a in data['artifacts']}
     require(observed == expected, 'prepared fixture artifact digests mismatch')

@@ -237,10 +237,9 @@ struct Recording {
     log: Vec<u8>,
     names: Vec<String>,
 }
-async fn record(r: &Rig, b: bool) -> Recording {
+async fn record(r: &Rig, entries: Vec<proto::DecisionScriptEntry>) -> Recording {
     let lease = restore(r, r.root.snapshot.clone().unwrap()).await;
     start(r, &lease).await;
-    let entries = script(b);
     let run = run(r, &lease, entries.clone(), 8).await;
     assert_eq!(run.feature_bytes, model(&entries));
     let names = query_names(&events(r, &lease).await);
@@ -317,8 +316,8 @@ fn linux_scripted_decisions_two_scripts_diverge() {
         return;
     };
     rt.block_on(async {
-        let a = record(&r, false).await;
-        let b = record(&r, true).await;
+        let a = record(&r, script(false)).await;
+        let b = record(&r, script(true)).await;
         assert_ne!(a.run.state_hash, b.run.state_hash);
         assert_ne!(a.run.feature_bytes, b.run.feature_bytes);
     });
@@ -331,8 +330,8 @@ fn linux_scripted_decisions_same_branch_repeats() {
     };
     rt.block_on(async {
         for b in [false, true] {
-            let first = record(&r, b).await;
-            let second = record(&r, b).await;
+            let first = record(&r, script(b)).await;
+            let second = record(&r, script(b)).await;
             assert_eq!(first.run.state_hash, second.run.state_hash);
             assert_eq!(first.run.feature_bytes, second.run.feature_bytes);
             assert_eq!(canonical(&first.log, None), canonical(&second.log, None));
@@ -427,7 +426,7 @@ fn linux_scripted_decisions_exhausted_fails_typed() {
                 tonic::Code::FailedPrecondition
             );
             destroy(&r, lease).await;
-            let _ = record(&r, false).await;
+            let _ = record(&r, script(false)).await;
         }
     });
 }
@@ -529,8 +528,8 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
         return;
     };
     rt.block_on(async {
-        let a = record(&r, false).await;
-        let b = record(&r, true).await;
+        let a = record(&r, script(false)).await;
+        let b = record(&r, script(true)).await;
         let ca = answers(&a.log)[4].0;
         let cb = answers(&b.log)[4].0;
         assert_eq!(ca, cb);
@@ -692,28 +691,65 @@ fn atomic_json(name: &str, value: &Value) -> std::io::Result<()> {
 #[ignore = "requires pinned plain Linux fixture and Intel KVM"]
 fn linux_scripted_decisions_dhilog_replays_20x() {
     // Preserve sanitized failure evidence even when setup or an assertion panics.
-    let result = std::panic::catch_unwind(|| {
-        let dir = common::scripted_workspace_path("target/scripted-decisions-evidence");
-        for name in ["evidence.json", "failure.json", "fixture.json"] {
-            match std::fs::remove_file(dir.join(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => panic!("could not reset scripted replay evidence"),
+    let result =
+        std::panic::catch_unwind(|| {
+            let dir = common::scripted_workspace_path("target/scripted-decisions-evidence");
+            for name in ["evidence.json", "failure.json", "fixture.json"] {
+                match std::fs::remove_file(dir.join(name)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => panic!("could not reset scripted replay evidence"),
+                }
             }
-        }
-        let Some((r, rt)) = setup() else {
-            return;
-        };
-        rt.block_on(async {
-            let mut recordings=Vec::new();
-            for (id,b) in [("A",false),("B",true)] {let recording=record(&r,b).await;let mut replays=Vec::new();
-                for ordinal in 1..=20 {let done=verify(&r,r.root.snapshot.clone().unwrap(),&recording).await;replays.push(json!({"ordinal":ordinal,"observed_hash":hex(&done.end_state_hash.unwrap().hash),"verify_done_end_icount":done.total_icount,"divergence":null}));}
-                recordings.push(json!({"script_id":id,"log_id":hex(&recording.snapshot.input_log_id),"recording_hash":hex(&recording.run.state_hash.unwrap().hash),"end_icount":LogReader::parse(&recording.log).unwrap().header().end_icount,"query_names":recording.names,"inject_tuple_equality":"engine_enforced","replays":replays}));
-            }
-            atomic_json("fixture.json",&r.metadata).unwrap();
-            atomic_json("evidence.json",&json!({"schema_version":1,"sdk_revision":r.metadata["sdk_revision"],"artifacts":r.metadata["artifacts"],"root_snapshot_id":hex(&r.root.snapshot.unwrap().hash),"scripts":{"A":script(false).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>(),"B":script(true).iter().map(|e|json!({"kind":e.kind,"arg":e.arg})).collect::<Vec<_>>()},"reserved_cores":r.cores,"capabilities":{"kvm_rw":true,"dirty_ring":true,"retired_counter":true},"recordings":recordings})).unwrap();
+            let Some((r, rt)) = setup() else {
+                return;
+            };
+            rt.block_on(async {
+                let mut recordings = Vec::new();
+                let mut scripts = serde_json::Map::new();
+                for (id, entries) in [("A", script(false)), ("B", script(true))] {
+                    scripts.insert(
+                        id.into(),
+                        json!(entries
+                            .iter()
+                            .map(|e| json!({"kind": e.kind, "arg": e.arg}))
+                            .collect::<Vec<_>>()),
+                    );
+                    let recording = record(&r, entries).await;
+                    let mut replays = Vec::new();
+                    for ordinal in 1..=20 {
+                        eprintln!("scripted replay {id} {ordinal}/20");
+                        let done = verify(&r, r.root.snapshot.clone().unwrap(), &recording).await;
+                        replays.push(json!({
+                            "ordinal": ordinal,
+                            "observed_hash": hex(&done.end_state_hash.unwrap().hash),
+                            "verify_done_end_icount": done.total_icount,
+                            "divergence": null
+                        }));
+                    }
+                    recordings.push(json!({
+                        "script_id": id,
+                        "log_id": hex(&recording.snapshot.input_log_id),
+                        "recording_hash": hex(&recording.run.state_hash.unwrap().hash),
+                        "end_icount": LogReader::parse(&recording.log).unwrap().header().end_icount,
+                        "query_names": recording.names,
+                        "inject_tuple_equality": "engine_enforced",
+                        "replays": replays
+                    }));
+                }
+                atomic_json("fixture.json", &r.metadata).unwrap();
+                atomic_json("evidence.json", &json!({
+                "schema_version": 1,
+                "sdk_revision": r.metadata["sdk_revision"],
+                "artifacts": r.metadata["artifacts"],
+                "root_snapshot_id": hex(&r.root.snapshot.unwrap().hash),
+                "scripts": scripts,
+                "reserved_cores": r.cores,
+                "capabilities": {"kvm_rw": true, "dirty_ring": true, "retired_counter": true},
+                "recordings": recordings
+            })).unwrap();
+            });
         });
-    });
     if let Err(error) = result {
         if atomic_json(
             "failure.json",
@@ -814,7 +850,7 @@ fn linux_scripted_decisions_resealed_wrong_end_diverges() {
         return;
     };
     rt.block_on(async {
-        let recording = record(&r, false).await;
+        let recording = record(&r, script(false)).await;
         let altered = wrong_end(&recording.log);
         let container = snapstore_manifest::input_log::InputLogContainer::encode(1, &altered);
         let (id, _) = r.store.put_input_log(container).unwrap();
