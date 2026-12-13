@@ -6,7 +6,7 @@ Return a CONCISE coverage map for corrected boundary/lifecycle/test/SDK handoff 
 
 # Operator request (redacted)
 
-The verbatim operator request was removed from this committed artifact under the clean-room rule (no prompt copies). The refinement instructions, source evidence and seat outputs in this file are unchanged. The packet SHA-256 recorded in the plan provenance refers to the original, unredacted packet.
+The original planning request text was removed from this committed artifact under the clean-room rule (no prompt copies). The refinement instructions, source evidence and seat outputs in this file are unchanged. The packet SHA-256 recorded in the plan provenance refers to the original, unredacted packet.
 
 # Focused follow-up source evidence and correction rationale
 
