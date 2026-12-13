@@ -292,6 +292,8 @@ pub fn land_at(
 /// suppresses the step until the gate sequence + ISR complete), so the
 /// returned boundary can be many retirements ahead. Deterministic; used
 /// to chain same-boundary injections (one queued vector per entry).
+/// Emulated instructions and intermediate REP iterations can also trap
+/// with zero retirements; neither icount nor RIP must advance per entry.
 ///
 /// The same suppression means §3.2 NEAR-approach landings must never
 /// target an icount strictly inside a delivery window — the engine would
@@ -325,11 +327,11 @@ pub fn step_one_entry(
     set_singlestep(&mut guard, false)?;
     result?;
     let icount = counter.read().map_err(BoundaryError::Counter)?;
-    // Forward progress is the one invariant the relaxed (non-targeted)
-    // step keeps: at least one retirement happened.
-    if icount <= entry_icount {
+    // A debug trap need not retire an instruction (emulated IO, CPUID,
+    // or an intermediate REP iteration), but the counter must not regress.
+    if icount < entry_icount {
         return Err(BoundaryError::Exit(
-            "step_one_entry made no progress".into(),
+            "step_one_entry counter regressed".into(),
         ));
     }
     let regs = guard
