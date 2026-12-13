@@ -4,50 +4,9 @@ Return a CONCISE coverage map for corrected boundary/lifecycle/test/SDK handoff 
 
 
 
-# Verbatim operator request
-Use $implementation-plan with plan name `scripted-decisions` for this repository (determinism-hypervisor; cwd is the repo root; branch feat/scripted-decisions off main). PLANNING ONLY: create the plan under `.agents/plans/scripted-decisions/`. Do not modify source code, do not commit or push (the operator will), do not open a PR. Do not ask questions; all context is below. Run the full skill workflow, including the three-seat panel (Opus via claude, Sol via codex, Grok via grok) for proposals and refinement, using the skill's panel.py helper. Pass --timeout 1800 to panel.py from the start, and run long panel calls in the background and poll (wait longer than the timeout plus the 30-second auth check). If Grok times out or hits an internal CLI error, retry once with a new output directory; if a packet is too large, split it. A seat failing for reasons other than explicit usage exhaustion is a blocker, not something to replace with a native subagent. At the end print: plan status (Ready or Blocked), plan path, chosen design summary in plain terms, seat statuses for proposals and refinement (with retries/splits), cross-repo pieces, and any open questions that truly need Matt.
+# Operator request (redacted)
 
-## Goal (bean determinism-hypervisor-qai9)
-Make workload-defined guest decisions real end to end. The guest SDK's inject_point(name) emits an InjectQuery over the detchannel and receives a replayable decision, and the host side already has a FaultPlan abstraction that can answer with workload-defined choices. But the production worker constructs an empty LogFaultPlan (crates/dh-worker/src/service.rs, around the detchannel host construction), so decision requests are never routed to anything a caller controls. This is the smallest change that makes non-pad branching real (LLM sampling choices, timeline choices), and the toy guest becomes the shared fixture for later LLM, orchestrator and history-merge work.
-
-## Scope
-- The worker/API accepts a scripted decision list per run and wires it into the existing FaultPlan path (reuse, do not reinvent). Decide the shape: where the script enters (the Run/launch request in proto/hypervisor.proto, a run config, or both), how a script entry is matched to a query (strict sequence vs keyed by inject_point name/kind; pick the simplest deterministic option and justify it), and the value encoding (the wire allows workload decision kinds 64-255 plus a 24-bit argument; check guest-sdk crates/detguest-wire and detguest-sdk for the exact contract).
-- Decisions are recorded in DHILOG and replayed: replay must take decisions from the log, not from the script, and produce bit-identical state hashes. Check what dh-inputlog / recording already records for decisions (there is prior inject-replay work; see .agents/guest-sdk-unblock-dh6-inject-replay and the dh-devices detchannel tests) and fill only the gap.
-- Fail closed: when the guest asks for a decision and the script is exhausted (or a script entry does not match the query, if the design keys entries), the run stops with a typed error surfaced through the API, never a silent default. Leftover unused script entries at run end: decide (error vs reported) and justify.
-- A toy decision-tree test guest: a static program that hits N inject_points in sequence, branches on each answer, and publishes its path state (decisions taken, a running digest) in an SDK-published region so tests and external users can read it. Checked in as a reusable fixture with a short doc for reuse by the orchestrator and external users (a friend's mergeable-histories research and deterministic-LLM experiments). Decide where it lives: the guest program probably belongs in guest-sdk (which builds guest images/initramfs) while the routing lives here; if so, plan both and state how this repo's tests obtain the guest (build step, checked-in artifact, or test-only build). Keep it tiny and static.
-
-## Acceptance (from the bean; make these concrete tests with exact commands)
-- Same snapshot + two different decision scripts -> different final state hashes (and different published path state).
-- Replaying each run's DHILOG reproduces its final hash 20x.
-- An exhausted script fails closed with a typed error.
-- Toy guest documented for reuse.
-
-## Non-goals (follow-up beans already exist; reference them, do not plan them)
-- Interactive pause/snapshot/fork/answer-later at a pending inject_point (bean lggp, blocked by this one). Design the script/recording shape so lggp can extend it, but don't build it.
-- Categorical actions in input-synthesizer (jg6a) and decision-point scheduling in the orchestrator (h4ti).
-- Applying DeviceEvent payloads to the guest (o7fg).
-- Ingesting a recorded request/response tape as decision records (2gna). Note how the decision record format would serve it.
-- Generic (non-game) manifest/launch path work (orzy, 6e40, ydep) and the reference LLM workload (qw6s). If the toy guest cannot launch without the generic path, state exactly what minimal launch path the tests use (e.g. the existing test-harness boot used by current detchannel/inject integration tests) rather than pulling those beans in.
-- ARM / non-x86 backends.
-
-## Research context to keep in mind (platform side only; do not duplicate)
-A related research thread ("Replayable Minds") treats a recorded request/response tape at a fixed boundary as the replay boundary for agent and model runs: the guest blocks while virtual time stands still and takes the answer as a logged input at a fixed point; replay serves the log, and forking at step k with a changed answer must reproduce the same branch twice. inject_point decisions are exactly that boundary at the platform level. Make sure decisions are logged inputs at deterministic points (instruction count / virtual time independent of host wall-clock), and that a script that differs only at decision k reproduces the shared prefix bit-exactly up to decision k (add this as a test if cheap).
-
-## Application context (confirmed by Matt, Dec 10, 2026)
-- has_active_users=false; backward_compatibility_required=false.
-- Feature-flag policy: not-applicable. No flag, just ship it. Proto, DHILOG and API changes may break old formats; say so plainly.
-- If shared protos in other repos (control-plane / determinism-proto) or guest-sdk need changes, follow references/cross-repository-requests.md and record them as cross-repo pieces. guest-sdk is also owned by this org's lead, so a sibling plan/PR in guest-sdk is acceptable: describe exactly what goes there and the order. A read-only checkout of guest-sdk is at ../guest-sdk (read it; do not edit it).
-
-## Environment notes
-- This planning host is aarch64. The hypervisor is x86_64 KVM only, so KVM-backed tests cannot run here. Read code freely; cargo check/clippy for host-buildable crates is fine if it works, but do not spend long on builds. In the plan, state for each gate whether it runs in CI, on the x86_64 hypervisor host, or anywhere, using the repo's existing CI/test conventions (look at ci/ and the workflows).
-
-## Constraints
-- Follow AGENTS.md / CLAUDE.md and the .agents/ conventions. Issue tracking uses beans; do not run bn create/update/close (read-only bn show/list/prime is fine).
-- Clean-room: only project docs, public docs and operator-supplied artifacts. Never put ROM or game identity, RAM offsets, private paths, absolute host paths, usernames or secrets in plan files.
-
-## Handoff
-After you finish, independent read-only reviews by Claude Fable and ChatGPT Astra will be added, and a later session will disposition them. Then a separate Codex session will implement the plan on this branch and run $review-gauntlet, and a PR will be opened. Write the plan so that session can execute it without questions, package by package, with exact acceptance criteria, test names, gates (cargo fmt, clippy -D warnings, build, workspace tests, the KVM integration tests and the 20x replay check) and where each gate runs.
-
+The verbatim operator request was removed from this committed artifact under the clean-room rule (no prompt copies). The refinement instructions, source evidence and seat outputs in this file are unchanged. The packet SHA-256 recorded in the plan provenance refers to the original, unredacted packet.
 
 # Focused follow-up source evidence and correction rationale
 
