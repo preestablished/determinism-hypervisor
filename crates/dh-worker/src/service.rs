@@ -11196,8 +11196,13 @@ mod tests {
         let cache = tempfile::TempDir::new().unwrap();
         let base = write_cache_blob(cache.path(), &[0; 4096]);
         let kernel = write_cache_blob(cache.path(), nanokernel::scripted_capture_fixture_elf());
-        let svc =
-            WorkerService::new(test_config_with_resources(1, cache.path().into(), None)).unwrap();
+        let (_store_rt, _handle, _store_dir, transport) = spawn_store_for_service_test();
+        let svc = WorkerService::new(test_config_with_resources(
+            1,
+            cache.path().into(),
+            Some(transport),
+        ))
+        .unwrap();
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let lease = scripted_create(&svc, capture_fixture_machine_config(base, kernel)).await;
             let (frames, result) = scripted_stream(&svc, lease.clone(), scripted_pair()).await;
