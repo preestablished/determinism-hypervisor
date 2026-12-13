@@ -6334,7 +6334,11 @@ mod tests {
             .unwrap();
         let mut bytes = [0xa5; 4];
         let error = scripted_in(&mut rail, &mut bytes).unwrap_err();
-        assert!(error.to_string().contains("log failure"));
+        assert!(
+            matches!(&error, dh_vmm::boundary::BoundaryError::Exit(message)
+                if message == "log fault: IcountRegressed"),
+            "unexpected error: {error}"
+        );
         assert_eq!(bytes, [0xa5; 4]);
         assert_eq!(scripted_usage(&mut rail).consumed, 0);
         assert!(runtime_detchannel_mut(&mut rail.bus)
