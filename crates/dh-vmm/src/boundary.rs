@@ -293,7 +293,7 @@ pub fn land_at(
 /// returned boundary can be many retirements ahead. Deterministic; used
 /// to chain same-boundary injections (one queued vector per entry).
 /// Emulated instructions and intermediate REP iterations can also trap
-/// with zero retirements; neither icount nor RIP must advance per entry.
+/// with zero retirements; icount and RIP need not advance per entry.
 ///
 /// The same suppression means §3.2 NEAR-approach landings must never
 /// target an icount strictly inside a delivery window — the engine would
