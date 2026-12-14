@@ -14,10 +14,29 @@ assert plan.is_relative_to(repo)
 
 
 def check_publication():
+    panel = json.loads((plan / 'research/panel-completion.json').read_text())
+    confirmation = json.loads((reviews / 'focused/confirmation.json').read_text())
+    packets = [(phase['prompt'], phase['new_output_directory'], phase['prompt_sha256'])
+               for phase in panel['phases']]
+    packets += [(f'plan-reviews/focused/{part}-packet.md',
+                 f'plan-reviews/focused/{part}-pass-1', result['packet_sha256'])
+                for part, result in confirmation['packet_parts'].items()]
+    expected = {'request.md': (None, None)}
+    for packet, directory, original in packets:
+        prompt = f'{directory}/prompt.md'
+        assert (plan / 'research' / packet).read_bytes() == (plan / 'research' / prompt).read_bytes()
+        for path in (packet, prompt):
+            assert path not in expected
+            expected[path] = (f'{directory}/manifest.json', original)
     redaction_entries = json.loads((plan / 'research/prompt-redactions.json').read_text())
     redactions = {item['path']: item for item in redaction_entries}
     assert len(redactions) == len(redaction_entries)
+    assert set(redactions) == set(expected)
     for item in redaction_entries:
+        manifest, original = expected[item['path']]
+        assert item['manifest'] == manifest
+        if original is not None:
+            assert item['original_sha256'] == original
         assert hashlib.sha256((plan / 'research' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
         if item['manifest'] is None:
             assert item['path'] == 'request.md'
@@ -25,13 +44,13 @@ def check_publication():
         else:
             seats = json.loads((plan / 'research' / item['manifest']).read_text())
             assert {seat['prompt_sha256'] for seat in seats} == {item['original_sha256']}
-    confirmation = json.loads((reviews / 'focused/confirmation.json').read_text())
     assert confirmation['status'] == 'complete' and confirmation['plan_status'] == 'Ready'
     assert confirmation['retries'] == 0 and confirmation['splits'] == 1
     for part, result in confirmation['packet_parts'].items():
         packet = (reviews / f'focused/{part}-packet.md').read_bytes()
         redaction = redactions[f'plan-reviews/focused/{part}-packet.md']
         assert len(packet) <= 98304
+        assert type(result['packet_bytes']) is int and 0 < result['packet_bytes'] <= 98304
         assert redaction['original_sha256'] == result['packet_sha256']
         assert hashlib.sha256(packet).hexdigest() == redaction['redacted_sha256']
         assert result['timeout_seconds'] == 1800 and result['background'] and result['polled_to_completion']
