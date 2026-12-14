@@ -1297,8 +1297,8 @@ pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>>
         dh_devices::clock::DEVICE_ID_PV_CLOCK,
         dh_devices::pad::DEVICE_ID_PV_PAD,
         dh_devices::entropy::DEVICE_ID_PV_ENTROPY,
-        dh_devices::serial::DEVICE_ID_DEBUG_SERIAL,
         dh_devices::blk::DEVICE_ID_PV_BLK,
+        dh_devices::serial::DEVICE_ID_DEBUG_SERIAL,
     ];
     let (store_rt, store_handle, store, store_dir) = spawn_store_blocking();
     let svc = dh_worker::service::WorkerService::new(dh_worker::service::WorkerConfig {
