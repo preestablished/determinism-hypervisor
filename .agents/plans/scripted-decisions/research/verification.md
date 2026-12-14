@@ -22,3 +22,5 @@ Historical packet SHA files describe the original review inputs. Published packe
 Historical proposal/refinement CLI provenance remains in panel-completion.json and panel-routing.md. Those nine earlier generations are distinct from this revision's focused confirmation. Final current provenance is in plan-reviews/focused/confirmation.json with exact packet hashes, statuses, retries, splits and post-review deltas. A failed non-usage-exhaustion seat that cannot recover blocks readiness.
 
 No source edits, tracker mutations, commits, pushes, PRs or SDK writes occurred. No open product question requires Matt; SDK fixture implementation and its merged pin are ordered future G→T work.
+
+Publication audit: run `python3 .agents/plans/scripted-decisions/research/plan-reviews/check-plan.py --publication` from the repository root. This verifies published file digests, their original seat-manifest digests and focused confirmation independently of the historical source snapshots. The default invocation retains the original planning checks and rejects source drift after implementation; a publication audit does not assert unchanged production source.

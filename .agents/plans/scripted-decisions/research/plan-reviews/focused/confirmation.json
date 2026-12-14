@@ -98,7 +98,7 @@
   "counts": "../counts.json",
   "reviewed_snapshot_inventory": "snapshot-inventory.json",
   "final_snapshot_inventory": "../../final-plan-inventory.json",
-  "post_review_changes": "Every accepted focused finding is source-verified/disposed in ../dispositions.md and folded into numbered files. The exact reviewed packets remain unchanged; the final inventory also includes corrections and provenance added after review. No claim that final edits were reviewed in another round.",
+  "post_review_changes": "Every accepted focused finding is source-verified/disposed in ../dispositions.md and folded into numbered files. Historical packet byte counts and digests describe the original review inputs; publication copies were later redacted for clean-room publication with hashes in research/prompt-redactions.json; the final inventory also includes corrections and provenance added after review. No claim that final edits were reviewed in another round.",
   "unresolved_blockers": [],
   "actual_source_or_live_tests_run": false
 }

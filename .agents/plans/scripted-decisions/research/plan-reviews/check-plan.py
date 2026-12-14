@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only checks for this plan; run from any checkout location."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,48 @@ plan = Path(__file__).resolve().parents[2]
 repo = plan.parents[2]
 reviews = plan / 'research/plan-reviews'
 assert plan.is_relative_to(repo)
+
+
+def check_publication():
+    redaction_entries = json.loads((plan / 'research/prompt-redactions.json').read_text())
+    redactions = {item['path']: item for item in redaction_entries}
+    assert len(redactions) == len(redaction_entries)
+    for item in redaction_entries:
+        assert hashlib.sha256((plan / 'research' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
+        if item['manifest'] is None:
+            assert item['path'] == 'request.md'
+            assert item['original_sha256'] == item['before_sha256']
+        else:
+            seats = json.loads((plan / 'research' / item['manifest']).read_text())
+            assert {seat['prompt_sha256'] for seat in seats} == {item['original_sha256']}
+    confirmation = json.loads((reviews / 'focused/confirmation.json').read_text())
+    assert confirmation['status'] == 'complete' and confirmation['plan_status'] == 'Ready'
+    assert confirmation['retries'] == 0 and confirmation['splits'] == 1
+    for part, result in confirmation['packet_parts'].items():
+        packet = (reviews / f'focused/{part}-packet.md').read_bytes()
+        redaction = redactions[f'plan-reviews/focused/{part}-packet.md']
+        assert len(packet) <= 98304
+        assert redaction['original_sha256'] == result['packet_sha256']
+        assert hashlib.sha256(packet).hexdigest() == redaction['redacted_sha256']
+        assert result['timeout_seconds'] == 1800 and result['background'] and result['polled_to_completion']
+        assert (reviews / f'focused/{part}-pass-1/prompt.md').read_bytes() == packet
+        assert set(result['seats']) == {'opus', 'sol', 'grok'}
+        for seat in result['seats'].values():
+            assert seat['status'] == 'complete' and seat['exit_code'] == 0
+            response = reviews / 'focused' / seat['response']
+            assert hashlib.sha256(response.read_bytes()).hexdigest() == seat['response_sha256']
+    for name, expected in json.loads((plan / 'research/final-plan-inventory.json').read_text()).items():
+        assert hashlib.sha256((plan / name).read_bytes()).hexdigest() == expected, name
+    for item in json.loads((reviews / 'focused/artifact-redactions.json').read_text()):
+        assert hashlib.sha256((reviews / 'focused' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
+    print('PASS: publication digests, original seat manifests and focused confirmation')
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--publication', action='store_true', help='Verify published review provenance without historical source snapshots')
+if parser.parse_args().publication:
+    check_publication()
+    raise SystemExit(0)
+
 numbered = sorted(plan.glob('[0-9][0-9]-*.md'))
 assert len(numbered) == 6
 assert [p.name[:2] for p in numbered] == ['00', '01', '02', '03', '04', '05']
@@ -87,33 +130,7 @@ assert all(line[3:].startswith('.agents/plans/scripted-decisions/') for line in 
 assert not subprocess.check_output(['git', 'status', '--porcelain=v1'], cwd=repo / '../guest-sdk', text=True)
 subprocess.run(['git', 'diff', '--check'], cwd=repo, check=True)
 print('PASS: only plan files dirty; read-only SDK clean; git diff --check')
-redaction_entries = json.loads((plan / 'research/prompt-redactions.json').read_text())
-redactions = {item['path']: item for item in redaction_entries}
-assert len(redactions) == len(redaction_entries)
-for item in redaction_entries:
-    assert hashlib.sha256((plan / 'research' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
-    if item['manifest'] is None:
-        assert item['path'] == 'request.md'
-        assert item['original_sha256'] == item['before_sha256']
-    else:
-        seats = json.loads((plan / 'research' / item['manifest']).read_text())
-        assert {seat['prompt_sha256'] for seat in seats} == {item['original_sha256']}
-confirmation = json.loads((reviews / 'focused/confirmation.json').read_text())
-assert confirmation['status'] == 'complete' and confirmation['plan_status'] == 'Ready'
-assert confirmation['retries'] == 0 and confirmation['splits'] == 1
-for part, result in confirmation['packet_parts'].items():
-    packet = (reviews / f'focused/{part}-packet.md').read_bytes()
-    redaction = redactions[f'plan-reviews/focused/{part}-packet.md']
-    assert len(packet) <= 98304
-    assert redaction['original_sha256'] == result['packet_sha256']
-    assert hashlib.sha256(packet).hexdigest() == redaction['redacted_sha256']
-    assert result['timeout_seconds'] == 1800 and result['background'] and result['polled_to_completion']
-    assert (reviews / f'focused/{part}-pass-1/prompt.md').read_bytes() == packet
-    assert set(result['seats']) == {'opus', 'sol', 'grok'}
-    for seat in result['seats'].values():
-        assert seat['status'] == 'complete' and seat['exit_code'] == 0
-        response = reviews / 'focused' / seat['response']
-        assert hashlib.sha256(response.read_bytes()).hexdigest() == seat['response_sha256']
+check_publication()
 for reviewer, part, n in [('Opus', 'contract-worker', 7), ('Opus', 'fixture-gates', 9), ('Sol', 'fixture-gates', 2), ('Grok', 'contract-worker', 9), ('Grok', 'fixture-gates', 7)]:
     ids = list(map(int, re.findall(r'^\| Focused ' + reviewer + ' ' + part + r' F(\d+) \|', text, re.M)))
     assert ids == list(range(1, n + 1)), (reviewer, part)
@@ -123,8 +140,4 @@ assert sum(values['accepted'] for values in counts.values()) == 52
 assert sum(values['partially accepted'] for values in counts.values()) == 13
 assert sum(values['rejected'] for values in counts.values()) == 1
 assert sum(values['deferred'] for values in counts.values()) == 0
-for name, expected in json.loads((plan / 'research/final-plan-inventory.json').read_text()).items():
-    assert hashlib.sha256((plan / name).read_bytes()).hexdigest() == expected, name
-for item in json.loads((reviews / 'focused/artifact-redactions.json').read_text()):
-    assert hashlib.sha256((reviews / 'focused' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
-print('PASS: six completed timeout-1800 CLI responses, two immutable packet parts, all 66 dispositions/counts, final inventory and redaction ledger')
+print('PASS: six completed timeout-1800 CLI responses, two verified redacted packet parts, all 66 dispositions/counts, final inventory and redaction ledger')
