@@ -11240,7 +11240,13 @@ mod tests {
                 .await
                 .unwrap()
                 .into_inner();
-            let bytes = stored_input_log_payload(&svc, snap.input_log_id);
+            let svc_for_log = svc.clone();
+            let input_log_id = snap.input_log_id;
+            let bytes = tokio::task::spawn_blocking(move || {
+                stored_input_log_payload(&svc_for_log, input_log_id)
+            })
+            .await
+            .unwrap();
             let reader = dh_inputlog::reader::LogReader::parse(&bytes).unwrap();
             let answers = reader
                 .canonical()

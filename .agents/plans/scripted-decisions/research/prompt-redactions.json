@@ -2,56 +2,78 @@
   {
     "path": "request.md",
     "before_sha256": "cfe8705dc60588589b2c82b6e2d64ef16118dec1144d3159bed5a29f96c5750a",
-    "redacted_sha256": "33d604594fa5916bd10ccc3f8b95f03bc7069bf3bff019fa46a0ac36b0122ff6"
+    "redacted_sha256": "33d604594fa5916bd10ccc3f8b95f03bc7069bf3bff019fa46a0ac36b0122ff6",
+    "manifest": null,
+    "original_sha256": "cfe8705dc60588589b2c82b6e2d64ef16118dec1144d3159bed5a29f96c5750a"
   },
   {
     "path": "proposal-packet.md",
     "before_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185",
-    "redacted_sha256": "4f997f1d058d9841ab35088b2504fecbde8a42bb0c28d9a028cd4fbe22aa0a8e"
+    "redacted_sha256": "4f997f1d058d9841ab35088b2504fecbde8a42bb0c28d9a028cd4fbe22aa0a8e",
+    "manifest": "proposals/pass-1/manifest.json",
+    "original_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185"
   },
   {
     "path": "proposals/pass-1/prompt.md",
     "before_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185",
-    "redacted_sha256": "4f997f1d058d9841ab35088b2504fecbde8a42bb0c28d9a028cd4fbe22aa0a8e"
+    "redacted_sha256": "4f997f1d058d9841ab35088b2504fecbde8a42bb0c28d9a028cd4fbe22aa0a8e",
+    "manifest": "proposals/pass-1/manifest.json",
+    "original_sha256": "7fe960549d6ab373b9a13c72d186b78dd2fabd99c4e45f574061292e39625185"
   },
   {
     "path": "plan-reviews/focused/contract-worker-packet.md",
     "before_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2",
-    "redacted_sha256": "8bfb2441aa50f39f029dcaa3091fd08dbe41d28fa04e9485b920a6c066101164"
+    "redacted_sha256": "8bfb2441aa50f39f029dcaa3091fd08dbe41d28fa04e9485b920a6c066101164",
+    "manifest": "plan-reviews/focused/contract-worker-pass-1/manifest.json",
+    "original_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2"
   },
   {
     "path": "plan-reviews/focused/contract-worker-pass-1/prompt.md",
     "before_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2",
-    "redacted_sha256": "8bfb2441aa50f39f029dcaa3091fd08dbe41d28fa04e9485b920a6c066101164"
+    "redacted_sha256": "8bfb2441aa50f39f029dcaa3091fd08dbe41d28fa04e9485b920a6c066101164",
+    "manifest": "plan-reviews/focused/contract-worker-pass-1/manifest.json",
+    "original_sha256": "ec673b539eddc934b7d4b48894ac2c96610b6ade1af04abcfe4b40ce5b3bfce2"
   },
   {
     "path": "plan-reviews/focused/fixture-gates-packet.md",
     "before_sha256": "a9dbacb70e194c2d72e34c15056e24bf8d66320e1386be62ecfc80bdaac35f47",
-    "redacted_sha256": "600079764f8181a53c22ba523344ecd9dc835bb5853206d9a3e1cec77da6755f"
+    "redacted_sha256": "600079764f8181a53c22ba523344ecd9dc835bb5853206d9a3e1cec77da6755f",
+    "manifest": "plan-reviews/focused/fixture-gates-pass-1/manifest.json",
+    "original_sha256": "a9dbacb70e194c2d72e34c15056e24bf8d66320e1386be62ecfc80bdaac35f47"
   },
   {
     "path": "plan-reviews/focused/fixture-gates-pass-1/prompt.md",
     "before_sha256": "a9dbacb70e194c2d72e34c15056e24bf8d66320e1386be62ecfc80bdaac35f47",
-    "redacted_sha256": "600079764f8181a53c22ba523344ecd9dc835bb5853206d9a3e1cec77da6755f"
+    "redacted_sha256": "600079764f8181a53c22ba523344ecd9dc835bb5853206d9a3e1cec77da6755f",
+    "manifest": "plan-reviews/focused/fixture-gates-pass-1/manifest.json",
+    "original_sha256": "a9dbacb70e194c2d72e34c15056e24bf8d66320e1386be62ecfc80bdaac35f47"
   },
   {
     "path": "refinement/packet.md",
     "before_sha256": "28d1e65058ca5ca46df314146b480df5bca3bb24c3a430a29cd52b92cf08ae13",
-    "redacted_sha256": "718789aabb4a26d67866ab8c0a5a1844f4b9b71f505f9c6ce52c60a5f551bf5d"
+    "redacted_sha256": "718789aabb4a26d67866ab8c0a5a1844f4b9b71f505f9c6ce52c60a5f551bf5d",
+    "manifest": "refinement/pass-1/manifest.json",
+    "original_sha256": "c3eb0869bdee67047d451ad890dadfe7499de89392b43b4a390739921255c2ed"
   },
   {
     "path": "refinement/pass-1/prompt.md",
     "before_sha256": "28d1e65058ca5ca46df314146b480df5bca3bb24c3a430a29cd52b92cf08ae13",
-    "redacted_sha256": "718789aabb4a26d67866ab8c0a5a1844f4b9b71f505f9c6ce52c60a5f551bf5d"
+    "redacted_sha256": "718789aabb4a26d67866ab8c0a5a1844f4b9b71f505f9c6ce52c60a5f551bf5d",
+    "manifest": "refinement/pass-1/manifest.json",
+    "original_sha256": "c3eb0869bdee67047d451ad890dadfe7499de89392b43b4a390739921255c2ed"
   },
   {
     "path": "refinement/focused-packet.md",
     "before_sha256": "38d09d44c75b7fe5e0d81412bafbf2df12cc517070db525ef34999ed2e8801e3",
-    "redacted_sha256": "f662fea8acb048cf794a10f04446c0485c8096c30eb2c112657fc391459f432e"
+    "redacted_sha256": "f662fea8acb048cf794a10f04446c0485c8096c30eb2c112657fc391459f432e",
+    "manifest": "refinement/focused-pass-2/manifest.json",
+    "original_sha256": "58b0049b846cb7c78d06340f9fc9d400100050cc06f2778c7b2202a1f917afde"
   },
   {
     "path": "refinement/focused-pass-2/prompt.md",
     "before_sha256": "38d09d44c75b7fe5e0d81412bafbf2df12cc517070db525ef34999ed2e8801e3",
-    "redacted_sha256": "f662fea8acb048cf794a10f04446c0485c8096c30eb2c112657fc391459f432e"
+    "redacted_sha256": "f662fea8acb048cf794a10f04446c0485c8096c30eb2c112657fc391459f432e",
+    "manifest": "refinement/focused-pass-2/manifest.json",
+    "original_sha256": "58b0049b846cb7c78d06340f9fc9d400100050cc06f2778c7b2202a1f917afde"
   }
 ]
