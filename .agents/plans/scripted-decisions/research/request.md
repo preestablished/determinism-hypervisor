@@ -1,6 +1,6 @@
 # Request provenance (redacted)
 
-The planning instructions were removed for clean-room publication. Recorded packet SHA-256 values describe the earlier unredacted inputs, not these publication copies. Review instructions, source evidence and seat outputs are retained.
+The planning request text was removed for clean-room publication. Its original and publication SHA-256 values are recorded in the [redaction ledger](prompt-redactions.json).
 
 ## Application context
 
