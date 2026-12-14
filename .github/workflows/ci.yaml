@@ -186,7 +186,9 @@ jobs:
           DH_M7_ACCEPT_SLOT_CORES: "2-5"
           DH_SCRIPTED_ALLOW_SKIP: "0"
           DH_SCRIPTED_FIXTURE_DIR: target/scripted-decisions-fixture
-        run: cargo test -p dh-worker --test scripted_decisions --release -- --ignored --nocapture --test-threads=1
+        run: |
+          set -euo pipefail
+          taskset -c "$DH_M7_ACCEPT_SLOT_CORES" cargo test -p dh-worker --test scripted_decisions --release -- --ignored --nocapture --test-threads=1
         working-directory: repo
       - name: Scripted decisions replay 20x
         timeout-minutes: 60
@@ -197,7 +199,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -f target/scripted-decisions-evidence/evidence.json
-          cargo test -p dh-worker --test scripted_decisions --release linux_scripted_decisions_dhilog_replays_20x -- --ignored --exact --nocapture --test-threads=1
+          taskset -c "$DH_M7_ACCEPT_SLOT_CORES" cargo test -p dh-worker --test scripted_decisions --release linux_scripted_decisions_dhilog_replays_20x -- --ignored --exact --nocapture --test-threads=1
           python3 ci/check-scripted-decisions-evidence.py target/scripted-decisions-evidence/evidence.json
         working-directory: repo
       - name: Upload scripted decisions evidence
