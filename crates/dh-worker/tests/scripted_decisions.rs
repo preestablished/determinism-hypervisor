@@ -250,7 +250,9 @@ async fn record(r: &Rig, entries: Vec<proto::DecisionScriptEntry>) -> Recording 
             .collect::<Vec<_>>()
     );
     let snapshot = seal(r, &lease, &run).await;
-    let log = common::input_log_payload(&r.store, &snapshot.input_log_id).unwrap();
+    let log =
+        tokio::task::block_in_place(|| common::input_log_payload(&r.store, &snapshot.input_log_id))
+            .unwrap();
     let reader = LogReader::parse(&log).unwrap();
     assert_eq!(run.icount - r.root.icount, reader.header().end_icount);
     assert_eq!(pad_count(&log), 1);
@@ -284,7 +286,7 @@ async fn verify_segment(
     log_id: Vec<u8>,
     expected_hash: &Option<proto::StateHash>,
 ) -> proto::VerifyDone {
-    let log = common::input_log_payload(&r.store, &log_id).unwrap();
+    let log = tokio::task::block_in_place(|| common::input_log_payload(&r.store, &log_id)).unwrap();
     let done = common::verify_replay_done(&r.svc, base, log_id)
         .await
         .unwrap();
@@ -389,18 +391,21 @@ fn linux_scripted_decisions_exhausted_fails_typed() {
                 n as u32,
                 n as u32,
             );
-            assert_eq!(
-                r.svc.slot_manager().slot_info(lease.slot_id).unwrap().state,
-                dh_vmm::SlotState::Faulted
-            );
+            let before_retry = r.svc.slot_manager().slot_info(lease.slot_id).unwrap();
+            assert_eq!(before_retry.state, dh_vmm::SlotState::Faulted);
             let retry = r
                 .svc
                 .run(Request::new(request(&lease, script(false), 1)))
                 .await
                 .unwrap_err();
             assert_eq!(retry.code(), tonic::Code::FailedPrecondition);
-            assert!(
-                retry.details().is_empty(),
+            let detail = proto::ErrorDetail::decode(retry.details()).unwrap();
+            assert_eq!(detail.code, "slot_state");
+            assert!(detail.decision_script_failure.is_none());
+            let after_retry = r.svc.slot_manager().slot_info(lease.slot_id).unwrap();
+            assert_eq!(after_retry.state, dh_vmm::SlotState::Faulted);
+            assert_eq!(
+                after_retry.icount, before_retry.icount,
                 "faulted lifecycle rejection must precede another script query"
             );
             assert_eq!(
@@ -453,7 +458,10 @@ fn linux_scripted_decisions_unused_and_reset() {
         start(&r, &lease).await;
         let first = run(&r, &lease, script(false), 3).await;
         let split = seal(&r, &lease, &first).await;
-        let firstlog = common::input_log_payload(&r.store, &split.input_log_id).unwrap();
+        let firstlog = tokio::task::block_in_place(|| {
+            common::input_log_payload(&r.store, &split.input_log_id)
+        })
+        .unwrap();
         assert_eq!(pad_count(&firstlog), 1);
         let done = verify_segment(
             &r,
@@ -466,7 +474,10 @@ fn linux_scripted_decisions_unused_and_reset() {
         let second = run(&r, &lease, script(true)[3..].to_vec(), 5).await;
         assert_eq!(second.feature_bytes, model(&script(true)));
         let final_snapshot = seal(&r, &lease, &second).await;
-        let secondlog = common::input_log_payload(&r.store, &final_snapshot.input_log_id).unwrap();
+        let secondlog = tokio::task::block_in_place(|| {
+            common::input_log_payload(&r.store, &final_snapshot.input_log_id)
+        })
+        .unwrap();
         assert_eq!(pad_count(&secondlog), 0);
         let done = verify_segment(
             &r,
@@ -564,7 +575,10 @@ fn linux_scripted_decisions_shared_prefix_before_k() {
             let second = run(&r, &lease, entries[4..].to_vec(), 4).await;
             assert_eq!(second.feature_bytes, model(&entries));
             let sealed = seal(&r, &lease, &second).await;
-            let log = common::input_log_payload(&r.store, &sealed.input_log_id).unwrap();
+            let log = tokio::task::block_in_place(|| {
+                common::input_log_payload(&r.store, &sealed.input_log_id)
+            })
+            .unwrap();
             assert_eq!(pad_count(&log), 0);
             let done = verify_segment(
                 &r,
@@ -853,7 +867,7 @@ fn linux_scripted_decisions_resealed_wrong_end_diverges() {
         let recording = record(&r, script(false)).await;
         let altered = wrong_end(&recording.log);
         let container = snapstore_manifest::input_log::InputLogContainer::encode(1, &altered);
-        let (id, _) = r.store.put_input_log(container).unwrap();
+        let (id, _) = tokio::task::block_in_place(|| r.store.put_input_log(container)).unwrap();
         let mut stream = r
             .svc
             .verify_replay(Request::new(proto::VerifyReplayRequest {
