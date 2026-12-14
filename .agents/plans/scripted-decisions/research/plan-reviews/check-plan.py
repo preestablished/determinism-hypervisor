@@ -92,7 +92,11 @@ assert confirmation['status'] == 'complete' and confirmation['plan_status'] == '
 assert confirmation['retries'] == 0 and confirmation['splits'] == 1
 for part, result in confirmation['packet_parts'].items():
     packet = (reviews / f'focused/{part}-packet.md').read_bytes()
-    assert len(packet) <= 98304 and hashlib.sha256(packet).hexdigest() == result['packet_sha256']
+    redactions = {item['path']: item for item in json.loads((plan / 'research/prompt-redactions.json').read_text())}
+    redaction = redactions[f'plan-reviews/focused/{part}-packet.md']
+    assert len(packet) <= 98304
+    assert redaction['before_sha256'] == result['packet_sha256']
+    assert hashlib.sha256(packet).hexdigest() == redaction['redacted_sha256']
     assert result['timeout_seconds'] == 1800 and result['background'] and result['polled_to_completion']
     assert (reviews / f'focused/{part}-pass-1/prompt.md').read_bytes() == packet
     assert set(result['seats']) == {'opus', 'sol', 'grok'}
@@ -111,6 +115,8 @@ assert sum(values['rejected'] for values in counts.values()) == 1
 assert sum(values['deferred'] for values in counts.values()) == 0
 for name, expected in json.loads((plan / 'research/final-plan-inventory.json').read_text()).items():
     assert hashlib.sha256((plan / name).read_bytes()).hexdigest() == expected, name
+for item in json.loads((plan / 'research/prompt-redactions.json').read_text()):
+    assert hashlib.sha256((plan / 'research' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
 for item in json.loads((reviews / 'focused/artifact-redactions.json').read_text()):
     assert hashlib.sha256((reviews / 'focused' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
 print('PASS: six completed timeout-1800 CLI responses, two immutable packet parts, all 66 dispositions/counts, final inventory and redaction ledger')
