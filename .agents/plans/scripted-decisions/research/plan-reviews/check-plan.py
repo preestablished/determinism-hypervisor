@@ -7,6 +7,9 @@ from pathlib import Path
 import re
 import subprocess
 
+if not __debug__:
+    raise SystemExit('Plan checks require Python assertions; omit -O and unset PYTHONOPTIMIZE.')
+
 plan = Path(__file__).resolve().parents[2]
 repo = plan.parents[2]
 reviews = plan / 'research/plan-reviews'
@@ -33,6 +36,8 @@ def check_publication():
     assert len(redactions) == len(redaction_entries)
     assert set(redactions) == set(expected)
     for item in redaction_entries:
+        assert isinstance(item['before_sha256'], str)
+        assert re.fullmatch(r'[0-9a-f]{64}', item['before_sha256'])
         manifest, original = expected[item['path']]
         assert item['manifest'] == manifest
         if original is not None:
@@ -44,6 +49,8 @@ def check_publication():
         else:
             seats = json.loads((plan / 'research' / item['manifest']).read_text())
             assert {seat['prompt_sha256'] for seat in seats} == {item['original_sha256']}
+    for packet, directory, _ in packets:
+        assert redactions[packet]['before_sha256'] == redactions[f'{directory}/prompt.md']['before_sha256']
     assert confirmation['status'] == 'complete' and confirmation['plan_status'] == 'Ready'
     assert confirmation['retries'] == 0 and confirmation['splits'] == 1
     for part, result in confirmation['packet_parts'].items():
@@ -60,9 +67,27 @@ def check_publication():
             assert seat['status'] == 'complete' and seat['exit_code'] == 0
             response = reviews / 'focused' / seat['response']
             assert hashlib.sha256(response.read_bytes()).hexdigest() == seat['response_sha256']
-    for name, expected in json.loads((plan / 'research/final-plan-inventory.json').read_text()).items():
+    numbered = sorted(plan.glob('[0-9][0-9]-*.md'))
+    assert len(numbered) == 6
+    assert [path.name[:2] for path in numbered] == ['00', '01', '02', '03', '04', '05']
+    inventory = json.loads((plan / 'research/final-plan-inventory.json').read_text())
+    assert set(inventory) == {path.name for path in numbered}
+    for name, expected in inventory.items():
         assert hashlib.sha256((plan / name).read_bytes()).hexdigest() == expected, name
-    for item in json.loads((reviews / 'focused/artifact-redactions.json').read_text()):
+    cli_paths = {
+        'contract-worker-pass-1/grok/stdout.jsonl',
+        'contract-worker-pass-1/opus/stdout.jsonl',
+        'fixture-gates-pass-1/grok/stdout.jsonl',
+        'fixture-gates-pass-1/grok/response.md',
+        'fixture-gates-pass-1/opus/stdout.jsonl',
+        'fixture-gates-pass-1/opus/response.md',
+        'contract-worker-run.log',
+        'fixture-gates-run.log',
+    }
+    cli_redactions = json.loads((reviews / 'focused/artifact-redactions.json').read_text())
+    assert len(cli_redactions) == len(cli_paths)
+    assert {item['path'] for item in cli_redactions} == cli_paths
+    for item in cli_redactions:
         assert hashlib.sha256((reviews / 'focused' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
     print('PASS: publication digests, original seat manifests and focused confirmation')
 
