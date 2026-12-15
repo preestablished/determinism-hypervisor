@@ -501,11 +501,15 @@ fn linux_scripted_decisions_unused_and_reset() {
         assert_eq!(response.decision_script_usage.unwrap().unused, 1);
         destroy(&r, lease).await;
         let lease = restore(&r, r.root.snapshot.clone().unwrap()).await;
+        // A short post-Ready landing can fall inside a guest debug-trap
+        // suppression window. Use the established Linux post-Ready budget
+        // to reach the quiet pad-poll loop before the exact landing.
+        const QUIET_BUDGET: u64 = 1_000_000;
         let response = r
             .svc
             .run(Request::new(proto::RunRequest {
                 lease: Some(lease.clone()),
-                until: Some(proto::run_request::Until::IcountBudget(1000)),
+                until: Some(proto::run_request::Until::IcountBudget(QUIET_BUDGET)),
                 hard_icount_cap: 2_000_000_000,
                 decision_script: script(false),
                 ..Default::default()
@@ -514,9 +518,18 @@ fn linux_scripted_decisions_unused_and_reset() {
             .unwrap()
             .into_inner();
         assert_eq!(response.reason, i32::from(proto::StopReason::BudgetReached));
-        assert_eq!(response.icount - r.root.icount, 1000);
+        assert_eq!(response.icount - r.root.icount, QUIET_BUDGET);
         assert_eq!(response.frames_elapsed, 0);
-        assert_eq!(response.decision_script_usage.unwrap().unused, 8);
+        assert_eq!(
+            response.decision_script_usage,
+            Some(proto::DecisionScriptUsage {
+                total: 8,
+                consumed: 0,
+                unused: 8,
+            })
+        );
+        assert_eq!(region(&r, &lease).await, model(&[]));
+        assert!(query_names(&events(&r, &lease).await).is_empty());
         // A fresh restore starts empty; the preceding Run proves zero-query usage.
         destroy(&r, lease).await;
         let lease = restore(&r, r.root.snapshot.clone().unwrap()).await;
@@ -756,13 +769,15 @@ fn linux_scripted_decisions_dhilog_replays_20x() {
                 "schema_version": 1,
                 "sdk_revision": r.metadata["sdk_revision"],
                 "artifacts": r.metadata["artifacts"],
-                "root_snapshot_id": hex(&r.root.snapshot.unwrap().hash),
+                "root_snapshot_id": hex(&r.root.snapshot.as_ref().unwrap().hash),
                 "scripts": scripts,
                 "reserved_cores": r.cores,
                 "capabilities": {"kvm_rw": true, "dirty_ring": true, "retired_counter": true},
                 "recordings": recordings
             })).unwrap();
             });
+            // Keep the runtime-owning fixture outside the async capture and teardown.
+            drop(r);
         });
     if let Err(error) = result {
         if atomic_json(
@@ -867,7 +882,9 @@ fn linux_scripted_decisions_resealed_wrong_end_diverges() {
         let recording = record(&r, script(false)).await;
         let altered = wrong_end(&recording.log);
         let container = snapstore_manifest::input_log::InputLogContainer::encode(1, &altered);
-        let (id, _) = tokio::task::block_in_place(|| r.store.put_input_log(container)).unwrap();
+        let (id, _) =
+            tokio::task::block_in_place(|| r.store.put_input_log(container).map_err(Box::new))
+                .unwrap();
         let mut stream = r
             .svc
             .verify_replay(Request::new(proto::VerifyReplayRequest {
