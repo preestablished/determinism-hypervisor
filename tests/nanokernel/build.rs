@@ -17,6 +17,7 @@ const PROGRAMS: &[&str] = &[
     "landing_loop",
     "device_exercise",
     "capture_fixture",
+    "scripted_capture_fixture",
     "net_loopback",
     "fake_frames",
     "detchannel_frames",

@@ -284,6 +284,7 @@ fn capture_engine_real_image_proves_both_surfaces() -> TestResult<()> {
         // exactly this boundary.
         let run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(PRE_CAPTURE_BUDGET)),
                 hard_icount_cap: 0,
@@ -494,6 +495,7 @@ fn capture_engine_real_image_proves_both_surfaces() -> TestResult<()> {
         // boundary still commits, but the RPC returns FAILED_PRECONDITION.
         let run_neg = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(common::M9_INSTR_PER_FRAME_ESTIMATE)),
                 hard_icount_cap: 0,
@@ -745,6 +747,7 @@ fn exporter_shaped_run_capture_smoke() -> TestResult<()> {
         let run = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(
                     common::M9_INSTR_PER_FRAME_ESTIMATE,

@@ -17,6 +17,7 @@ pub mod replay_engine;
 pub mod restore_engine;
 #[cfg(target_arch = "x86_64")]
 pub mod runtime;
+pub mod scripted_decisions;
 pub mod service;
 pub mod slot_manager;
 #[cfg(target_arch = "x86_64")]

@@ -86,6 +86,7 @@ fn linux_m5_frame_budget_records_post_ready_frame_marks() -> TestResult<()> {
             let first_run = ready
                 .svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(ready.lease.clone()),
                     until: Some(proto::run_request::Until::FrameBudget(FIRST_FRAMES as u32)),
                     hard_icount_cap: FRAME_HARD_CAP,
@@ -157,6 +158,7 @@ fn linux_m5_frame_budget_records_post_ready_frame_marks() -> TestResult<()> {
             let second_run = ready
                 .svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(restored_lease.clone()),
                     until: Some(proto::run_request::Until::FrameBudget(
                         AFTER_RESTORE_FRAMES as u32,
@@ -282,6 +284,7 @@ fn linux_m5_real_emulator_nop_game_frame_budget_diagnostic() -> TestResult<()> {
         let run = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(1)),
                 hard_icount_cap: FRAME_HARD_CAP,
@@ -442,6 +445,7 @@ fn detchannel_frame_budget_drains_sdk_frame_marks_across_restore() -> TestResult
 
         let first_run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(FIRST_FRAMES as u32)),
                 hard_icount_cap: DETCHANNEL_FRAME_HARD_CAP,
@@ -484,6 +488,7 @@ fn detchannel_frame_budget_drains_sdk_frame_marks_across_restore() -> TestResult
         let second_expected = expected_frame_table(restored_frame_counter, AFTER_RESTORE_FRAMES)?;
         let second_run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(restored_lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(
                     AFTER_RESTORE_FRAMES as u32,

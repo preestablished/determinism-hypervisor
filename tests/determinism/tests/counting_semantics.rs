@@ -262,7 +262,7 @@ fn single_step_attribution_of_every_retirement_case() {
         eprintln!("skipping: /dev/kvm not usable");
         return;
     }
-    let t = trace_counting().expect("attribution trace");
+    let t = trace_counting().expect("attribution trace permits zero-retirement steps");
 
     // The S→E window under single-step: stepping must not change
     // retirement — same 997 the free-running smoke measures.
@@ -289,7 +289,9 @@ fn single_step_attribution_of_every_retirement_case() {
                 .contains(&ExitKind::SerialOut(nanokernel::COUNTING_MARK_END))
         })
         .unwrap();
-    // Marker OUTs themselves retire zero.
+    // Regression: step_one_entry must return Ok even when a completed
+    // marker OUT retires zero. The REP checks below also cover traps
+    // where both icount and RIP stay unchanged.
     assert_eq!(t.steps[s_idx].delta, 0, "S OUT retires zero");
     assert_eq!(t.steps[e_idx].delta, 0, "E OUT retires zero");
 

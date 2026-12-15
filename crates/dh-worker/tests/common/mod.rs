@@ -801,6 +801,7 @@ where
 
         let run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::NextSdkEvent(
                     proto::NextSdkEvent {
@@ -1147,6 +1148,310 @@ pub fn test_bus() -> MmioBus {
     bus.register(0xD000_6000, Box::new(DebugSerial::new()))
         .unwrap();
     bus
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+pub fn acceptance_slot_cores(cores: Vec<u32>, minimum: usize) -> TestResult<Vec<u32>> {
+    use dh_worker::slot_manager::parse_core_list;
+    use std::collections::BTreeSet;
+    if !kvm_available() {
+        return Err("KVM must be readable and writable".into());
+    }
+    if cores.len() < minimum {
+        return Err(format!(
+            "reserved slot cores: need at least {minimum}, got {}",
+            cores.len()
+        ));
+    }
+    let online = std::fs::read_to_string("/sys/devices/system/cpu/online")
+        .map_err(|_| "online core list unavailable")?;
+    let online = parse_core_list(online.trim())
+        .ok_or("invalid online core list")?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let status =
+        std::fs::read_to_string("/proc/self/status").map_err(|_| "process affinity unavailable")?;
+    let allowed = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+        .and_then(|s| parse_core_list(s.trim()))
+        .ok_or("invalid process affinity")?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let missing: Vec<_> = cores
+        .iter()
+        .copied()
+        .filter(|c| !online.contains(c) || !allowed.contains(c))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "reserved cores outside online/allowed intersection: {missing:?}"
+        ));
+    }
+    Ok(cores)
+}
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+pub fn scripted_workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root")
+}
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+pub fn scripted_workspace_path(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    if path.is_absolute() {
+        path.into()
+    } else {
+        scripted_workspace_root().join(path)
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+pub struct ScriptedLinuxReady {
+    pub svc: dh_worker::service::WorkerService,
+    pub store: BlockingClient,
+    pub root: dh_proto::v1::TakeSnapshotResponse,
+    pub metadata: serde_json::Value,
+    pub cores: Vec<u32>,
+    _store_rt: tokio::runtime::Runtime,
+    _store_handle: ServerHandle,
+    _store_dir: TempDir,
+    _cache: TempDir,
+}
+#[cfg(target_arch = "x86_64")]
+#[allow(dead_code)]
+pub fn scripted_linux_ready_snapshot() -> TestResult<Option<ScriptedLinuxReady>> {
+    use dh_proto::v1 as proto;
+    use dh_proto::v1::hypervisor_worker_server::HypervisorWorker;
+    use tonic::Request;
+    let preflight = (|| {
+        let spec = std::env::var("DH_M7_ACCEPT_SLOT_CORES").unwrap_or_else(|_| "2-5".into());
+        let cores = dh_worker::slot_manager::parse_core_list(&spec)
+            .ok_or("invalid reserved slot core list")?;
+        const SLOT_COUNT: usize = 2;
+        let selected = cores.into_iter().take(SLOT_COUNT).collect();
+        let cores = acceptance_slot_cores(selected, SLOT_COUNT)?;
+        let sys = dh_vmm::kvm::KvmSystem::open().map_err(|_| "KVM unavailable")?;
+        if !sys.dirty_ring {
+            return Err("KVM dirty rings required".into());
+        }
+        let cpuid = sys
+            .masked_cpuid_table()
+            .map_err(|_| "masked CPUID unavailable")?;
+        let _counter = dh_detclock::counter::InstRetired::open_for_current_thread()
+            .map_err(|_| "retired instruction counter unavailable")?;
+        let fixture = scripted_workspace_path(
+            std::env::var("DH_SCRIPTED_FIXTURE_DIR")
+                .map_err(|_| "DH_SCRIPTED_FIXTURE_DIR required")?,
+        );
+        // Own immutable copies before validating provenance. A concurrent
+        // fixture builder may replace its published files after this point.
+        let cache = TempDir::new().map_err(|_| "private fixture cache")?;
+        let staged = cache.path().join("fixture-inputs");
+        std::fs::create_dir(&staged).map_err(|_| "private fixture staging directory")?;
+        for name in ["bzImage", "initramfs.cpio", "fixture.json"] {
+            std::fs::copy(fixture.join(name), staged.join(name))
+                .map_err(|_| "copy fixture into private staging directory")?;
+        }
+        let output = std::process::Command::new("python3")
+            .arg(scripted_workspace_root().join("ci/check-scripted-decisions-fixture.py"))
+            .arg(&staged)
+            .output()
+            .map_err(|_| "fixture validator unavailable")?;
+        if !output.status.success() {
+            return Err("fixture manifest, revision or checksum validation failed".into());
+        }
+        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| "invalid fixture validator output")?;
+        Ok::<_, String>((cores, cpuid, cache, staged, metadata))
+    })();
+    let (cores, cpuid, cache, fixture, metadata) = match preflight {
+        Ok(p) => p,
+        Err(e) if std::env::var("DH_SCRIPTED_ALLOW_SKIP").as_deref() == Ok("1") => {
+            eprintln!("explicit developer skip: {e}");
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let kernel = ensure_cache_entry(&fixture.join("bzImage"), cache.path())?;
+    let initramfs = ensure_cache_entry(&fixture.join("initramfs.cpio"), cache.path())?;
+    let basefile = cache.path().join("base-image");
+    std::fs::write(&basefile, [0; 4096]).map_err(|_| "write zero base image")?;
+    let base = ensure_cache_entry(&basefile, cache.path())?;
+    let mut config = dh_vmm::config::MachineConfig::new(
+        128 * 1024 * 1024,
+        base,
+        dh_vmm::config::BootSpec::BzImage {
+            kernel_hash: kernel,
+            initramfs_hash: initramfs,
+            cmdline: dh_vmm::config::canonicalize_bzimage_cmdline_extras(b"quiet").unwrap(),
+        },
+    );
+    config.cpuid_table = cpuid;
+    config.device_set = vec![
+        dh_devices::detchannel::DEVICE_ID_DETCHANNEL,
+        dh_devices::clock::DEVICE_ID_PV_CLOCK,
+        dh_devices::pad::DEVICE_ID_PV_PAD,
+        dh_devices::entropy::DEVICE_ID_PV_ENTROPY,
+        dh_devices::blk::DEVICE_ID_PV_BLK,
+        dh_devices::serial::DEVICE_ID_DEBUG_SERIAL,
+    ];
+    let (store_rt, store_handle, store, store_dir) = spawn_store_blocking();
+    let svc = dh_worker::service::WorkerService::new(dh_worker::service::WorkerConfig {
+        worker_id: "scripted-decisions-test".into(),
+        slot_cores: cores.clone(),
+        lease_policy: dh_worker::slot_manager::LeasePolicy::default(),
+        class: proto::DeterminismClass {
+            cpu_model: "fixture-test".into(),
+            ..Default::default()
+        },
+        preflight: dh_worker::service::PreflightHealth::skipped(
+            "explicit fixture prerequisites verified",
+        ),
+        image_identity: String::new(),
+        image_cache_dir: cache.path().into(),
+        snapstore: Some(Transport::Uds(store_dir.path().join("snapstore.sock"))),
+        bisection_checkpoints: Default::default(),
+        max_delta_chain: dh_worker::service::DEFAULT_MAX_DELTA_CHAIN,
+    })
+    .map_err(|_| "create scripted worker")?;
+    let rt = tokio::runtime::Runtime::new().map_err(|_| "test runtime")?;
+    let root = rt.block_on(async {
+        let lease = svc
+            .create_vm(Request::new(proto::CreateVmRequest {
+                config: Some(dh_worker::proto_map::machine_config_to_proto(&config)),
+                entropy_seed: vec![0x31; 32],
+            }))
+            .await
+            .map_err(|e| format!("create fixture: {e}"))?
+            .into_inner()
+            .lease
+            .ok_or("missing lease")?;
+        let mut retired = 0;
+        loop {
+            let remaining = 10_000_000_000u64
+                .checked_sub(retired)
+                .filter(|r| *r > 0)
+                .ok_or("Ready instruction budget exhausted")?;
+            let run = svc
+                .run(Request::new(proto::RunRequest {
+                    lease: Some(lease.clone()),
+                    until: Some(proto::run_request::Until::NextSdkEvent(
+                        proto::NextSdkEvent {
+                            stream: Some(detguest_wire::record::EventKind::Ready as u32),
+                        },
+                    )),
+                    hard_icount_cap: remaining,
+                    ..Default::default()
+                }))
+                .await
+                .map_err(|e| format!("Ready wait: {e}"))?
+                .into_inner();
+            if run.icount <= retired || run.icount > 10_000_000_000 {
+                return Err("Ready wait made no progress within its instruction budget".into());
+            }
+            retired = run.icount;
+            if run.reason != i32::from(proto::StopReason::NextSdkEvent) {
+                return Err("Ready wait stopped before Ready".into());
+            }
+            let event = run.sdk_event.ok_or("missing Ready payload")?;
+            if event.stream != detguest_wire::record::EventKind::Ready as u32 {
+                return Err("Ready wait returned a different event kind".into());
+            }
+            if event.payload.len() < 16 {
+                return Err("short Ready payload".into());
+            }
+            let unit = u32::from_le_bytes(event.payload[..4].try_into().unwrap());
+            let count = u32::from_le_bytes(event.payload[4..8].try_into().unwrap());
+            if unit != 0 {
+                continue;
+            }
+            if count < 2 {
+                return Err("Ready did not publish required regions".into());
+            }
+            break;
+        }
+        let memory = svc
+            .read_guest_memory(Request::new(proto::ReadGuestMemoryRequest {
+                lease: Some(lease.clone()),
+                ranges: vec![],
+                region_ranges: vec![proto::RegionRange {
+                    region: "decision-tree.path".into(),
+                    layout_version: 1,
+                    offset: 0,
+                    len: 132,
+                }],
+            }))
+            .await
+            .map_err(|e| format!("initial named region: {e}"))?
+            .into_inner();
+        let mut initial = vec![0; 132];
+        initial[..8].copy_from_slice(&[1, 0, 0, 0, 8, 0, 0, 0]);
+        initial[60..68].copy_from_slice(&0xcbf29ce484222325u64.to_le_bytes());
+        if memory.chunks != vec![initial] {
+            return Err("initial path model mismatch".into());
+        }
+        use tokio_stream::StreamExt;
+        let mut backlog = svc
+            .stream_guest_events(Request::new(proto::StreamGuestEventsRequest {
+                lease: Some(lease.clone()),
+                ..Default::default()
+            }))
+            .await
+            .map_err(|e| format!("root backlog: {e}"))?
+            .into_inner();
+        while let Some(event) = backlog.next().await {
+            if event.map_err(|e| format!("root event: {e}"))?.stream
+                == detguest_wire::record::EventKind::InjectQuery as u32
+            {
+                return Err("root already queried a choice".into());
+            }
+        }
+        let root = svc
+            .take_snapshot(Request::new(proto::TakeSnapshotRequest {
+                lease: Some(lease.clone()),
+                seal_input_log: Some(true),
+                capture: None,
+            }))
+            .await
+            .map_err(|e| format!("seal root: {e}"))?
+            .into_inner();
+        svc.destroy_vm(Request::new(proto::DestroyVmRequest { lease: Some(lease) }))
+            .await
+            .map_err(|e| format!("destroy root: {e}"))?;
+        if root
+            .snapshot
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.hash.len() != 32)
+            || root
+                .state_hash
+                .as_ref()
+                .is_none_or(|state| state.hash.len() != 32)
+            || root.machine_config_hash
+                != config
+                    .config_hash()
+                    .map_err(|_| "fixture config hash")?
+                    .to_vec()
+        {
+            return Err("sealed root metadata missing or mismatched".into());
+        }
+        Ok::<_, String>(root)
+    })?;
+    Ok(Some(ScriptedLinuxReady {
+        svc,
+        store,
+        root,
+        metadata,
+        cores,
+        _store_rt: store_rt,
+        _store_handle: store_handle,
+        _store_dir: store_dir,
+        _cache: cache,
+    }))
 }
 
 #[cfg(test)]

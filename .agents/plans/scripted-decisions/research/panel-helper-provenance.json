@@ -1,0 +1,8 @@
+{
+  "skill": "implementation-plan",
+  "helper": "scripts/panel.py",
+  "helper_sha256": "bc9e8cfe53693c9a28b51a89ba1e6aaa74f9ce7d8690a1bab0d3e53b472c3340",
+  "adapter": "research/native-panel.py",
+  "adapter_sha256": "dedede76c5aeed913d89e6cf0bc26d590ab1de02735d5c00f33d5759e028958d",
+  "reason": "Operator-requested native grok transport; original helper imported unchanged; all generation runs passed --timeout 1800."
+}

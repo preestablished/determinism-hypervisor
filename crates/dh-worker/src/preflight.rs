@@ -472,6 +472,7 @@ mod tests {
     /// box (and would fail loudly on a stock config — the parsers above
     /// prove the failure paths).
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn full_preflight_passes_on_configured_host() {
         // rw-open, not existence: hosted CI runners expose /dev/kvm but deny
         // access, and this test must only run where the box is §7.4-usable.

@@ -1,0 +1,8 @@
+{
+  "00-overview.md": "7c9bcb4d51733f714626d9fc0fc87db389468e3eccd9a05f20c8eecdae75cecc",
+  "01-script-contract.md": "173c0d3f004d6796c50113d49028ce33cd5027eac8233f49a60154f999cc952f",
+  "02-recording-worker-and-replay.md": "93c122dcab01fb5251c26f0cc14e9aa5abe646951aa5a0c81dc1441113c365a8",
+  "03-guest-fixture-and-cross-repo.md": "4cdfd5379fcba813c4795aaaa9d3a6be86755df23b75c712bf046820263ce95a",
+  "04-acceptance-and-gates.md": "880637b1180b46b12f9eb49ac35ccb8250fe5ae97760d00501b3efe7a0586871",
+  "05-execution-handoff.md": "220223e3c293492806f20a6f903c52364a13d40140a94ede63b4eeb69a439890"
+}

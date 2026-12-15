@@ -50,6 +50,7 @@ async fn run_streaming(
 ) -> Result<StreamRun, String> {
     let response = svc
         .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+            decision_script: vec![],
             lease: Some(lease.clone()),
             until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                 icount_budget,
@@ -173,6 +174,7 @@ fn linux_streaming_capture_is_neutral_complete_and_backpressure_safe() -> TestRe
         let plain = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(NEUTRALITY_BUDGET)),
                 hard_icount_cap: 0,
@@ -268,6 +270,7 @@ fn linux_stream_cancel_lands_paused_at_a_frame_boundary() -> TestResult<()> {
         let response = ready
             .svc
             .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                     10_000_000_000,
@@ -337,6 +340,7 @@ fn linux_stream_cancel_lands_paused_at_a_frame_boundary() -> TestResult<()> {
         let reference = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(reference_lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(landed_frames)),
                 hard_icount_cap: 10_000_000_000,
@@ -401,6 +405,7 @@ fn linux_live_injected_inputs_at_frame_holds_replay_identically() -> TestResult<
         let response = ready
             .svc
             .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                     LIVE_INJECT_BUDGET,
@@ -569,6 +574,7 @@ fn linux_stalled_consumer_watchdog_ends_the_run_paused() -> TestResult<()> {
         let response = ready
             .svc
             .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                     10_000_000_000,
@@ -618,6 +624,7 @@ fn linux_stalled_consumer_watchdog_ends_the_run_paused() -> TestResult<()> {
         let follow_up = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(1_000_000)),
                 hard_icount_cap: 0,

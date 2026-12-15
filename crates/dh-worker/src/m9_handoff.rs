@@ -864,6 +864,7 @@ async fn create_ready_snapshot(
 
         let run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::NextSdkEvent(
                     proto::NextSdkEvent {

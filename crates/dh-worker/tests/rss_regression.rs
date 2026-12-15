@@ -199,6 +199,7 @@ fn linux_streaming_run_rss_stays_bounded_and_plateaus() -> TestResult<()> {
         let response = ready
             .svc
             .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+                decision_script: vec![],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                     HUGE_BUDGET,

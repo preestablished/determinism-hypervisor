@@ -28,18 +28,25 @@ use crate::ctx::DevCtx;
 use crate::{DetDevice, RestoreError};
 use detguest_host::{
     Channel, ChannelWriteSink, FaultPlan, GuestEvent, GuestMem, InjectResponder, OwnedPayload,
-    RegionManifest,
+    RecordingSink, RegionManifest, SinkOp,
 };
 use detguest_wire::events::{encode_event, EventPayload};
 use detguest_wire::header::CHANNEL_SIZE_PAGES;
 use detguest_wire::ports::{
-    InitStatus, PORT_DOORBELL, PORT_IDENT, PORT_INIT_GO, PORT_INIT_HI, PORT_INIT_LO, PORT_INJECT,
+    InitStatus, PORT_DOORBELL, PORT_IDENT, PORT_INIT_GO, PORT_INIT_HI, PORT_INIT_LO,
     PORT_QUIESCE_ACK,
 };
 use detguest_wire::record::{EventKind, FLAG_REACHABLE_DECL, MAX_RECORD_LEN, RECORD_HEADER_LEN};
 use detguest_wire::RingId;
 use dh_inputlog::dhilog::{LogWriter, EVENT_CONS_BUMP, EVENT_RING_PUSH};
 use std::collections::BTreeMap;
+
+pub use detguest_wire::ports::PORT_INJECT;
+
+/// SDK inject answers are one 32-bit transfer, never string IO batches.
+pub fn is_single_inject_transfer(size: u8, count: u32) -> bool {
+    size == 4 && count == 1
+}
 
 pub use dh_inputlog::dhilog::DEVICE_ID_DETCHANNEL;
 
@@ -101,6 +108,20 @@ pub enum PushChannelError {
 struct PendingInjectSnapshot {
     name_id: u32,
     name: Option<String>,
+}
+
+/// Checked recording rejects a candidate before canonical answer publication.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CheckedPioError<E> {
+    Plan(E),
+    InvalidAnswerTrace,
+}
+
+fn valid_answer_trace(ops: &[SinkOp], value: u32) -> bool {
+    ops == [SinkOp::PioAnswer {
+        port: PORT_INJECT,
+        value,
+    }]
 }
 
 /// The detchannel host state for one VM slot.
@@ -529,9 +550,10 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
         self.channel.as_ref()
     }
 
-    /// Observe the INJECT responder's plan inside a bounded mutable borrow.
-    /// Replay uses this immediately after an INJECT `IN` to turn infallible
-    /// `FaultPlan` cursor failures into typed verifier diagnostics.
+    /// Access the INJECT responder's plan inside a bounded mutable borrow.
+    /// Recording sequences script installation, attempt validation/commit and
+    /// cleanup through this access point; replay inspects cursor failures for
+    /// typed verifier diagnostics after an INJECT `IN`.
     pub fn with_inject_plan_mut<R>(&mut self, f: impl FnOnce(&mut P) -> R) -> R {
         f(self.responder.plan_mut())
     }
@@ -633,7 +655,7 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
                 // The responder reports the answer through the sink itself
                 // (ChannelWriteSink::pio_answer) — return early so it is
                 // not logged twice.
-                return self.inject_answer(ctx);
+                return self.inject_answer(&mut CtxSink { ctx });
             }
             _ => {
                 self.metrics.raz_wi_ins += 1;
@@ -642,6 +664,23 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
         };
         ctx.log_pio_answer(port, value);
         value
+    }
+
+    /// Stage the inject responder trace, validate it and the plan, then append.
+    /// The caller must check log health before committing its cursor or IO.
+    pub fn pio_in_checked<E>(
+        &mut self,
+        ctx: &mut DevCtx,
+        validate: impl FnOnce(&mut P, u32) -> Result<(), E>,
+    ) -> Result<u32, CheckedPioError<E>> {
+        let mut sink = RecordingSink::default();
+        let value = self.inject_answer(&mut sink);
+        if !valid_answer_trace(&sink.ops, value) {
+            return Err(CheckedPioError::InvalidAnswerTrace);
+        }
+        validate(self.responder.plan_mut(), value).map_err(CheckedPioError::Plan)?;
+        ctx.log_pio_answer(PORT_INJECT, value);
+        Ok(value)
     }
 
     /// Pause-boundary drain: rings A and W unconditionally (ARCH §6.6).
@@ -684,21 +723,22 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
     }
 
     /// Answer `IN 0xD384` for the latched iseq. The responder logs the
-    /// PIO_ANSWER through the sink (guest-sdk inject.rs owns the unmatched
-    /// → Proceed-plus-metric rule).
-    fn inject_answer(&mut self, ctx: &mut DevCtx) -> u32 {
+    /// PIO_ANSWER through the selected sink: CtxSink logs legacy reads;
+    /// RecordingSink stages checked reads for validation and one later append.
+    /// guest-sdk inject.rs owns the unmatched → Proceed-plus-metric rule.
+    fn inject_answer(&mut self, sink: &mut dyn ChannelWriteSink) -> u32 {
         let Some(iseq) = self.inject_iseq.take() else {
             // No OUT latched an iseq this boot — answer Proceed and log it
             // here (the responder is keyed by iseq; inventing one could
             // accidentally match a real pending query).
             self.metrics.inject_in_without_out += 1;
-            ctx.log_pio_answer(PORT_INJECT, 0);
+            sink.pio_answer(PORT_INJECT, 0);
             return 0;
         };
         let Some(channel) = self.channel.as_mut() else {
             // INJECT before CHANNEL_INIT: deterministic Proceed.
             self.metrics.inject_in_without_out += 1;
-            ctx.log_pio_answer(PORT_INJECT, 0);
+            sink.pio_answer(PORT_INJECT, 0);
             return 0;
         };
         if let Some(pending) = self.restored_pending_injects.remove(&iseq) {
@@ -710,12 +750,10 @@ impl<M: GuestMem + Clone, P: FaultPlan> DetChannelHost<M, P> {
                 .plan_mut()
                 .decide(iseq, pending.name_id, name)
                 .pack();
-            let mut sink = CtxSink { ctx };
             sink.pio_answer(PORT_INJECT, value);
             return value;
         }
-        let mut sink = CtxSink { ctx };
-        let value = self.responder.answer(channel, iseq, &mut sink);
+        let value = self.responder.answer(channel, iseq, sink);
         self.pending_injects.remove(&iseq);
         value
     }
@@ -807,9 +845,9 @@ impl ChannelWriteSink for CtxSink<'_, '_> {
     }
 
     fn pio_answer(&mut self, port: u16, value: u32) {
-        // Sole PIO_ANSWER emitter for the INJECT path (the responder calls
-        // here); IDENT/INIT/RAZ answers log via `DevCtx::log_pio_answer`
-        // directly in `pio_in`. Exactly one record per IN, never doubled.
+        // Legacy INJECT reads log here. Checked INJECT reads use RecordingSink
+        // and append once in pio_in_checked after trace/plan validation.
+        // IDENT/INIT/RAZ answers log directly in pio_in.
         self.ctx.log_pio_answer(port, value);
     }
 }
@@ -1394,6 +1432,185 @@ mod tests {
             u16::from_le_bytes(sdk_payloads[1][0..2].try_into().unwrap()),
             EventKind::FrameMark as u16
         );
+    }
+
+    #[derive(Default)]
+    struct CheckedPlan {
+        calls: u32,
+        value: u32,
+    }
+    impl FaultPlan for CheckedPlan {
+        fn decide(&mut self, _: u32, _: u32, _: Option<&str>) -> FaultDecision {
+            self.calls += 1;
+            FaultDecision::unpack(self.value)
+        }
+    }
+    fn checked_host(value: u32) -> (DetChannelHost<SharedMem, CheckedPlan>, LogWriter) {
+        let mem = channel_page();
+        let mut l = log();
+        let mut host = DetChannelHost::new(mem.clone(), CheckedPlan { calls: 0, value });
+        with_ctx(&mut l, 1, |ctx| {
+            host.pio_out(PORT_INIT_LO, BASE as u32, ctx);
+            host.pio_out(PORT_INIT_GO, CHANNEL_SIZE_PAGES, ctx);
+        });
+        put_ring_w(
+            &mem,
+            &[EventPayload::InjectQuery {
+                iseq: 7,
+                name_id: 1,
+            }],
+        );
+        with_ctx(&mut l, 2, |ctx| {
+            host.pio_out(PORT_INJECT, 7, ctx);
+        });
+        (host, l)
+    }
+    fn check_called(plan: &mut CheckedPlan, _: u32) -> Result<(), &'static str> {
+        if plan.calls == 1 {
+            Ok(())
+        } else {
+            Err("missing decide")
+        }
+    }
+    #[test]
+    fn checked_inject_commits_one_answer() {
+        for value in [64, 0] {
+            let (mut host, mut l) = checked_host(value);
+            let before = l.record_count();
+            let answer = with_ctx(&mut l, 3, |ctx| {
+                host.pio_in_checked(ctx, |plan, candidate| {
+                    assert_eq!(candidate, value);
+                    check_called(plan, candidate)
+                })
+            });
+            assert_eq!(answer, Ok(value));
+            assert_eq!(l.record_count(), before + 1);
+            assert_eq!(host.with_inject_plan_mut(|p| p.calls), 1);
+            let bytes = seal(l);
+            let reader = dh_inputlog::reader::LogReader::parse(&bytes).unwrap();
+            let answers = reader
+                .canonical()
+                .filter_map(|record| match record.body() {
+                    dh_inputlog::reader::RecordBody::DevEvent {
+                        device_id,
+                        event_type,
+                        data,
+                    } if device_id == DEVICE_ID_DETCHANNEL
+                        && event_type == dh_inputlog::dhilog::EVENT_PIO_ANSWER
+                        && data[..2] == PORT_INJECT.to_le_bytes() =>
+                    {
+                        Some((
+                            record.icount(),
+                            record.boundary_rip(),
+                            u32::from_le_bytes(data[4..8].try_into().unwrap()),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(answers, vec![(3, 0xfff0, value)]);
+        }
+    }
+    #[test]
+    fn checked_inject_rejection_commits_no_answer() {
+        let (mut host, mut l) = checked_host(64);
+        let before = l.record_count();
+        let answer = with_ctx(&mut l, 3, |ctx| {
+            host.pio_in_checked(ctx, |_, _| Err("rejected"))
+        });
+        assert_eq!(answer, Err(CheckedPioError::Plan("rejected")));
+        assert_eq!(l.record_count(), before);
+        assert!(host.inject_iseq.is_none());
+        assert!(host.pending_injects.is_empty());
+        assert_eq!(host.with_inject_plan_mut(|p| p.calls), 1);
+        // Count calls made by this second, now-unmatched IN independently.
+        host.with_inject_plan_mut(|p| p.calls = 0);
+        assert_eq!(
+            with_ctx(&mut l, 4, |ctx| host.pio_in_checked(ctx, check_called)),
+            Err(CheckedPioError::Plan("missing decide"))
+        );
+        assert_eq!(l.record_count(), before);
+        assert_eq!(host.with_inject_plan_mut(|p| p.calls), 0);
+    }
+    #[test]
+    fn checked_inject_fallback_is_rejected() {
+        for (mode, scenario) in ["unattached", "unattached_latched", "unmatched_iseq"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut l = log();
+            let mut host = DetChannelHost::new(channel_page(), CheckedPlan::default());
+            if mode == 2 {
+                let (h, log) = checked_host(64);
+                host = h;
+                l = log;
+                host.inject_iseq = Some(99);
+            }
+            if mode == 1 {
+                host.inject_iseq = Some(7);
+            }
+            let before = l.record_count();
+            assert_eq!(
+                with_ctx(&mut l, 3, |ctx| host.pio_in_checked(ctx, check_called)),
+                Err(CheckedPioError::Plan("missing decide")),
+                "{scenario}"
+            );
+            assert_eq!(l.record_count(), before, "{scenario}");
+            assert_eq!(host.with_inject_plan_mut(|p| p.calls), 0, "{scenario}");
+        }
+    }
+    #[test]
+    fn checked_restored_pending_inject_uses_current_plan() {
+        let (host, _) = checked_host(64);
+        let mut section = Vec::new();
+        host.snapshot(&mut section);
+        let mut restored = DetChannelHost::new(host.mem.clone(), CheckedPlan::default());
+        restored
+            .restore(
+                &section,
+                DetChannelHost::<SharedMem, CheckedPlan>::EVTC_VERSION,
+                CheckedPlan::default(),
+            )
+            .unwrap();
+        restored.with_inject_plan_mut(|p| p.value = 320);
+        let mut l = log();
+        assert_eq!(
+            with_ctx(&mut l, 3, |ctx| restored.pio_in_checked(ctx, check_called)),
+            Ok(320)
+        );
+        assert_eq!(l.record_count(), 1);
+        assert_eq!(restored.with_inject_plan_mut(|p| p.calls), 1);
+    }
+    #[test]
+    fn inject_transfer_shape_rejects_batches_with_four_aggregate_bytes() {
+        assert!(is_single_inject_transfer(4, 1));
+        for (size, count) in [(1, 4), (2, 2), (4, 0), (4, 2), (8, 1), (0, 1)] {
+            assert!(!is_single_inject_transfer(size, count));
+        }
+    }
+
+    #[test]
+    fn checked_trace_rejects_duplicate_wrong_port_and_value() {
+        let op = SinkOp::PioAnswer {
+            port: PORT_INJECT,
+            value: 64,
+        };
+        assert!(valid_answer_trace(std::slice::from_ref(&op), 64));
+        assert!(!valid_answer_trace(&[op.clone(), op], 64));
+        assert!(!valid_answer_trace(
+            &[SinkOp::PioAnswer {
+                port: PORT_IDENT,
+                value: 64
+            }],
+            64
+        ));
+        assert!(!valid_answer_trace(
+            &[SinkOp::PioAnswer {
+                port: PORT_INJECT,
+                value: 0
+            }],
+            64
+        ));
     }
 
     #[test]

@@ -248,6 +248,10 @@ fn linux_gs7_inject_points_verify_replay_from_dhilog() -> TestResult<()> {
         let run = ready
             .svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![
+                    proto::DecisionScriptEntry { kind: 64, arg: 0 },
+                    proto::DecisionScriptEntry { kind: 64, arg: 1 },
+                ],
                 lease: Some(ready.lease.clone()),
                 until: Some(proto::run_request::Until::FrameBudget(GS7_INJECT_FRAMES)),
                 hard_icount_cap: GS7_INJECT_HARD_CAP,
@@ -332,8 +336,27 @@ fn linux_gs7_inject_points_verify_replay_from_dhilog() -> TestResult<()> {
         ));
     }
 
+    let usage = run.decision_script_usage.as_ref().expect("script usage");
+    assert_eq!(usage.total, 2);
+    assert_eq!(usage.consumed as usize, answers.len());
+    assert_eq!(usage.unused, usage.total - usage.consumed);
+    assert_eq!(
+        dh_inputlog::reader::LogReader::parse(&log)
+            .unwrap()
+            .header()
+            .end_icount,
+        run.icount - ready.ready_snapshot.icount,
+        "GS-7 END uses segment instructions"
+    );
     let observed_decisions = observed_workload_decisions(&events)?;
     let recorded_decisions: Vec<_> = answers.iter().map(|answer| answer.decision).collect();
+    assert_eq!(
+        recorded_decisions,
+        vec![
+            FaultDecision::Workload { kind: 64, arg: 0 },
+            FaultDecision::Workload { kind: 64, arg: 1 },
+        ]
+    );
     if observed_decisions != recorded_decisions {
         return Err(format!(
             "GS-7 workload-observed decisions did not match recorded PIO_ANSWER values: observed={observed_decisions:?} recorded={recorded_decisions:?}"
@@ -375,7 +398,8 @@ fn linux_gs7_inject_points_verify_replay_from_dhilog() -> TestResult<()> {
         "VerifyReplay must reproduce the inject-bearing Linux segment from only the DHILOG"
     );
     assert_eq!(
-        verify_done.total_icount, run.icount,
+        verify_done.total_icount,
+        run.icount - ready.ready_snapshot.icount,
         "VerifyReplay total_icount must match the recorded inject segment"
     );
 

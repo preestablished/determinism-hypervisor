@@ -1139,6 +1139,7 @@ fn run_pvblk_dev_vdb(verify_replay: bool) {
 
         let run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(lease.clone()),
                 until: Some(proto::run_request::Until::NextSdkEvent(
                     proto::NextSdkEvent {
@@ -1257,6 +1258,7 @@ fn run_pvblk_dev_vdb(verify_replay: bool) {
 
         let child_run = svc
             .run(Request::new(proto::RunRequest {
+                decision_script: vec![],
                 lease: Some(child.clone()),
                 until: Some(proto::run_request::Until::IcountBudget(FORK_CHILD_BUDGET)),
                 hard_icount_cap: 0,

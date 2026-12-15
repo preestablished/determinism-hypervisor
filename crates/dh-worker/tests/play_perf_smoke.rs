@@ -65,6 +65,7 @@ fn linux_play_path_perf_smoke() -> TestResult<()> {
             let run = ready
                 .svc
                 .run(Request::new(proto::RunRequest {
+                    decision_script: vec![],
                     lease: Some(ready.lease.clone()),
                     until: Some(proto::run_request::Until::FrameBudget(1)),
                     hard_icount_cap: FRAME_HARD_CAP,
@@ -119,6 +120,7 @@ fn linux_play_path_perf_smoke() -> TestResult<()> {
         let mut stream = ready
             .svc
             .run_with_frame_capture(Request::new(proto::RunWithFrameCaptureRequest {
+                decision_script: vec![],
                 lease: Some(stream_lease.clone()),
                 until: Some(proto::run_with_frame_capture_request::Until::IcountBudget(
                     span_icount,

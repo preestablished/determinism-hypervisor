@@ -18,7 +18,8 @@ concurrency:
 # Both jobs need the sibling repos next to this checkout: the workspace has
 # path deps on ../control-plane (determinism-proto), ../guest-sdk
 # (detguest-host, detguest-wire), and ../snapshot-store (snapstore-client).
-# Sibling HEAD wins — there is no rev pinning.
+# Workspace siblings float at HEAD. Only the separate guest-sdk-fixture
+# checkout is pinned for scripted-decisions acceptance.
 jobs:
   # Host-runnable lane: fmt, clippy, build, and the unit-layer tests. Runs on
   # x86_64 and aarch64 — Spark-side devs touch shared code, so the shared
@@ -74,6 +75,8 @@ jobs:
           test -n "$members"
           cargo fmt --check $(printf -- '--package %s ' $members)
         working-directory: repo
+      - run: python3 ci/check-scripted-decisions-tests.py --host
+        working-directory: repo
       - run: cargo clippy ${{ matrix.cargo-args }} --all-targets -- -D warnings
         working-directory: repo
       - run: cargo build ${{ matrix.cargo-args }}
@@ -105,7 +108,57 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/snapshot-store
           path: snapshot-store
+      - id: scripted_pin
+        run: |
+          python3 - <<'PYPIN'
+          import os, pathlib, re
+          revision=pathlib.Path('ci/scripted-decisions-guest-sdk.rev').read_text().strip()
+          assert re.fullmatch('[0-9a-f]{40}',revision), 'invalid fixture revision pin'
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: out.write('sdk_sha='+revision+'\n')
+          PYPIN
+        working-directory: repo
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/guest-sdk
+          path: guest-sdk-fixture
+          ref: ${{ steps.scripted_pin.outputs.sdk_sha }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+          components: rustfmt, clippy
+      - id: scripted_image
+        run: |
+          python3 - <<'PYIMAGE'
+          import hashlib, os, pathlib, subprocess
+          sdk=pathlib.Path('../guest-sdk-fixture')
+          files=subprocess.check_output(['git','-C',str(sdk),'ls-files','-z','image']).split(b'\0')
+          h=hashlib.sha256()
+          for name in sorted(x for x in files if x):
+              h.update(name); h.update(b'\0'); h.update((sdk/os.fsdecode(name)).read_bytes()); h.update(b'\0')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: out.write('image_sha256='+h.hexdigest()+'\n')
+          PYIMAGE
+          for t in gcc g++ make ar ld musl-gcc flex bison bc cpio xz depmod curl patch flock nasm sha256sum tar pkg-config; do
+            command -v "$t" >/dev/null || exit 1
+          done
+          pkg-config --exists libelf openssl
+        working-directory: repo
+      - uses: actions/cache@v4
+        with:
+          path: repo/target/scripted-decisions-fixture/image-workspaces/
+          key: scripted-fixture-${{ runner.os }}-${{ runner.arch }}-${{ steps.scripted_pin.outputs.sdk_sha }}-${{ steps.scripted_image.outputs.image_sha256 }}
+      - name: Prepare scripted decisions fixture
+        timeout-minutes: 60
+        env:
+          DH_SCRIPTED_SDK_DIR: ../guest-sdk-fixture
+          DECISION_FIXTURE_OUT: target/scripted-decisions-fixture
+        run: |
+          set -euo pipefail
+          mkdir -p target/scripted-decisions-evidence
+          printf '%s\n' '{"schema_version":1,"gate":"fixture-preparation","result":"started"}' > target/scripted-decisions-evidence/preparation.json
+          ./ci/prepare-scripted-decisions.sh
+          cp -f target/scripted-decisions-fixture/fixture.json target/scripted-decisions-evidence/fixture.json
+          printf '%s\n' '{"schema_version":1,"gate":"fixture-preparation","result":"passed"}' > target/scripted-decisions-evidence/preparation.json
+        working-directory: repo
       # rw, matching what Kvm::new() and the test guards need — a read-only
       # grant would silently skip every live leg while the lane stays green.
       - run: test -c /dev/kvm && test -r /dev/kvm && test -w /dev/kvm || { echo "::error::/dev/kvm not available/rw on runner"; exit 1; }
@@ -116,6 +169,46 @@ jobs:
         working-directory: repo
       - run: cargo test --workspace
         working-directory: repo
+      - name: Scripted decision service regressions
+        env:
+          DH_M7_ACCEPT_SLOT_CORES: "2-5"
+          DH_SCRIPTED_REQUIRE_KVM: "1"
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          python3 ci/check-scripted-decisions-tests.py
+          cargo test -p dh-worker --lib --release scripted_stream_ -- --nocapture --test-threads=1
+          cargo test -p dh-worker --lib --release scripted_unary_capture_error_discards_suffix -- --nocapture --test-threads=1
+        working-directory: repo
+      - name: Scripted decisions acceptance
+        timeout-minutes: 60
+        env:
+          DH_M7_ACCEPT_SLOT_CORES: "2-5"
+          DH_SCRIPTED_ALLOW_SKIP: "0"
+          DH_SCRIPTED_FIXTURE_DIR: target/scripted-decisions-fixture
+        run: |
+          set -euo pipefail
+          taskset -c "$DH_M7_ACCEPT_SLOT_CORES" cargo test -p dh-worker --test scripted_decisions --release -- --ignored --nocapture --test-threads=1
+        working-directory: repo
+      - name: Scripted decisions replay 20x
+        timeout-minutes: 60
+        env:
+          DH_M7_ACCEPT_SLOT_CORES: "2-5"
+          DH_SCRIPTED_ALLOW_SKIP: "0"
+          DH_SCRIPTED_FIXTURE_DIR: target/scripted-decisions-fixture
+        run: |
+          set -euo pipefail
+          rm -f target/scripted-decisions-evidence/evidence.json
+          taskset -c "$DH_M7_ACCEPT_SLOT_CORES" cargo test -p dh-worker --test scripted_decisions --release linux_scripted_decisions_dhilog_replays_20x -- --ignored --exact --nocapture --test-threads=1
+          python3 ci/check-scripted-decisions-evidence.py target/scripted-decisions-evidence/evidence.json
+        working-directory: repo
+      - name: Upload scripted decisions evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scripted-decisions-evidence
+          path: repo/target/scripted-decisions-evidence/
+          if-no-files-found: error
       - name: M8 bounded replay-commit ref identity
         env:
           DH_M7_ACCEPT_JOBS: "8"

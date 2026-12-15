@@ -126,10 +126,11 @@ affect an already-created runtime.
 
 ## M9 Linux gate classification
 
-Linux artifact gates are not required CI. They depend on staged `DH_M9_*`
-artifacts, live KVM, and deliberate scheduling on the `kvm-intel` host. The
-100-child Linux M7 canary is the only scheduled Linux artifact gate in
-`nightly-drift.yaml`; the full M9 evidence commands remain operator-run.
+The legacy M9 Linux artifact gates listed below depend on staged `DH_M9_*`
+artifacts, live KVM, and deliberate scheduling; they are not required CI.
+Their 100-child Linux M7 canary runs in `nightly-drift.yaml`; the full M9
+evidence commands remain operator-run. The separate scripted-decisions Linux
+fixture is required in `ci / kvm-intel`; see [Scripted decisions](#scripted-decisions).
 
 Every command in this section requires the staging block above, plus
 `DH_M9_ALLOW_SKIP=0`. Commands using the worker service also require the
@@ -147,7 +148,7 @@ Every command in this section requires the staging block above, plus
 | Linux M5 guest-driven pv-blk loopback | Operator-run acceptance | `DH_M9_ALLOW_SKIP=0 DH_M9_GUEST=linux cargo test -p dh-worker --test m5_net_loopback --release linux -- --ignored --nocapture` |
 | Linux M5 corpus reverify | Operator-run acceptance | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test m5_record_replay --release linux_m5_record_replay_post_ready_corpus_reverifies -- --ignored --nocapture` |
 | Linux worker API | Operator-run acceptance | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test linux_worker_api --release -- --ignored --nocapture` |
-| Linux GS-7 inject-point replay | Operator-run acceptance, fixture-dependent | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test gs7_inject_replay --release linux_gs7_inject_points_verify_replay_from_dhilog -- --ignored --nocapture` |
+| Linux GS-7 inject-point replay | Optional artifact-dependent acceptance; see [Scripted decisions](#scripted-decisions) for compile coverage | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test gs7_inject_replay --release linux_gs7_inject_points_verify_replay_from_dhilog -- --ignored --nocapture` |
 | Linux RunWithFrameCapture (capture-neutrality C5, cancel, watchdog, live inject) | Operator-run acceptance — REQUIRED before shipping any frame/capture/hash-path change: the normative C5 neutrality of the real framebuffer-reading hook is only exercised here | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test frame_capture_stream --release -- --ignored --nocapture --test-threads=1` |
 | Linux play-path perf smoke (streamed-vs-per-frame fps ratio) | Operator-run acceptance | `DH_M9_ALLOW_SKIP=0 cargo test -p dh-worker --test play_perf_smoke --release -- --ignored --nocapture` |
 | Linux M7 nightly canary | Nightly | `DH_M9_ALLOW_SKIP=0 DH_M7_ACCEPT_GUEST=linux DH_M7_ACCEPT_JOBS=100 DH_M7_ACCEPT_SLOT_CORES=2-5 DH_M7_ACCEPT_ALLOW_SKIP=0 taskset -c "$DH_M7_ACCEPT_SLOT_CORES" cargo test -p dh-worker --test m7_fork_verify --release m7_accept_1000_seeded_forks_verify_replay_all -- --ignored --nocapture` |
@@ -171,7 +172,8 @@ Producer evidence reviewed for this classification:
 
 ## kvm-intel-gated (the lab box / self-hosted runner ONLY)
 
-These self-skip elsewhere; on the box they run for real:
+These legacy probes self-skip elsewhere; on the box they run for real.
+The separate scripted-decisions gates below fail when prerequisites are missing:
 
 | What | Command | ~Time |
 |---|---|---|
@@ -218,3 +220,25 @@ past it to finish the in-flight batch before checking aggregate throughput.
    scaled-down M7 100-fork VerifyReplay run via
    `.github/workflows/nightly-drift.yaml`. The kvm-intel job is a
    required merge check (see `CONTRIBUTING.md`).
+
+## Scripted decisions
+
+The independent plain decision-tree fixture is pinned only in the separate
+`guest-sdk-fixture` checkout; workspace siblings remain floating. See
+[the consumer guide](../guides/scripted-decisions.md) for native prerequisites,
+request examples, segmentation, recovery and exact gate commands.
+
+| Gate | Location | Prerequisites and evidence |
+| --- | --- | --- |
+| Pure contract/model and checked detchannel tests | ci / host, both architectures | `check-scripted-decisions-tests.py --host`, dh-proto, worker pure module, dh-devices; no KVM |
+| Worker service/replay rail regressions | hosted x86 workspace tests | Synthetic channel memory; no KVM for rail tests |
+| Prepare scripted decisions fixture | ci / kvm-intel | Clean pinned SDK, native build tools/musl, private image-workspace cache, verified fixture.json |
+| Scripted decision service regressions | ci / kvm-intel | Four explicitly discovered capture/protocol tests, DH_SCRIPTED_REQUIRE_KVM=1; missing prerequisites fail |
+| Scripted decisions acceptance | ci / kvm-intel | Nine explicitly discovered ignored Linux tests, DH_SCRIPTED_ALLOW_SKIP=0; two reserved slot cores |
+| Scripted decisions replay 20x | ci / kvm-intel | Exact focused test; 20 independent replays of each A/B log; evidence validator requires all 40 rows |
+| Upload scripted decisions evidence | ci / kvm-intel, always | `scripted-decisions-evidence`; missing files fail |
+| Existing GS-7 inject replay | Optional artifact-dependent suite | Migrated to two explicit workload choices; existing baseline fixture lacks required inject traffic and decision LogLine. Compile coverage is not a live pass. |
+
+For GS-7 compilation on native x86 without its staged traffic fixture, use
+`cargo test -p dh-worker --test gs7_inject_replay --no-run`. This executes no
+acceptance test. The live command above requires the matching fixture traffic.

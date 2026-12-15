@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Read-only checks for this plan; run from any checkout location."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+plan = Path(__file__).resolve().parents[2]
+repo = plan.parents[2]
+reviews = plan / 'research/plan-reviews'
+assert plan.is_relative_to(repo)
+numbered = sorted(plan.glob('[0-9][0-9]-*.md'))
+assert len(numbered) == 6
+assert [p.name[:2] for p in numbered] == ['00', '01', '02', '03', '04', '05']
+active = numbered + [plan / 'research/decision.md', plan / 'research/verification.md', reviews / 'dispositions.md', reviews / 'focused/packet.md']
+links = 0
+for path in active:
+    text = path.read_text()
+    assert not re.search(r'/(?:home|Users|root|tmp)/|\b(?:ghp_|sk-proj-|xai-)[A-Za-z0-9]{12,}', text), path.name
+    assert not any(line.rstrip() != line for line in text.splitlines()), path.name
+    for target in re.findall(r'\[[^\]]*\]\(([^)]+)\)', text):
+        if re.match(r'^(?:https?://|mailto:|#)', target):
+            continue
+        target = target.split('#')[0]
+        assert (path.parent / target).exists(), (path.name, target)
+        links += 1
+print(f'PASS: six numbered files, {links} active-document links, containment/privacy/whitespace')
+ctx = json.loads(re.search(r'```json\n(.*?)\n```', numbered[0].read_text(), re.S)[1])['application_context']
+assert ctx['has_active_users'] is False and ctx['backward_compatibility_required'] is False
+assert ctx['feature_flags'] == 'not-applicable'
+raw = '\0'.join(['implementation-plan-application-context-v1', 'false', 'false', ctx['feature_flags'], ctx['confirmed_at']])
+assert hashlib.sha256(raw.encode()).hexdigest() == ctx['confirmation_digest']
+print('PASS: application context and confirmation digest')
+for inventory in [plan / 'research/source-inventory.json', reviews / 'verified-source-inventory.json']:
+    for name, expected in json.loads(inventory.read_text()).items():
+        assert hashlib.sha256((repo / name).read_bytes()).hexdigest() == expected, name
+for name, expected in json.loads((reviews / 'immutable-reviews.json').read_text()).items():
+    assert hashlib.sha256((reviews / name).read_bytes()).hexdigest() == expected, name
+print('PASS: original and expanded source inventories; immutable reviews/snapshot.sha')
+source = None
+count = 0
+for line in (reviews / 'focused/source-evidence.md').read_text().splitlines():
+    heading = re.match(r'^## (.+):\d+$', line)
+    if heading:
+        source = heading[1]
+    numbered_line = re.match(r'^(\d+): (.*)$', line)
+    if numbered_line:
+        assert (repo / source).read_text().splitlines()[int(numbered_line[1]) - 1] == numbered_line[2], (source, numbered_line[1])
+        count += 1
+print(f'PASS: {count} source quotation lines match the cited actual files/lines')
+text = (reviews / 'dispositions.md').read_text()
+for reviewer, total in [('Fable', 17), ('Astra', 15)]:
+    assert list(map(int, re.findall(r'\| ' + reviewer + r' F(\d+) \|', text))) == list(range(1, total + 1))
+    rows = re.findall(r'\| ' + reviewer + r' F\d+ \| ([^|]+) \|', text)
+    assert all(x.strip() in ['accepted', 'partially accepted', 'rejected', 'deferred'] for x in rows)
+print('PASS: every Fable/Astra finding has exactly one disposition')
+for key, values in json.loads((plan / 'research/digest-probe.json').read_text()).items():
+    if key not in ['A', 'B']:
+        continue
+    node = 0
+    digest = 0xcbf29ce484222325
+    digests = [f'{digest:016x}']
+    for step, packed in enumerate(values['packed']):
+        node = 2 * node + 1 + (packed >> 8)
+        for byte in step.to_bytes(4, 'little') + packed.to_bytes(4, 'little') + node.to_bytes(4, 'little'):
+            digest = ((digest ^ byte) * 0x100000001b3) & ((1 << 64) - 1)
+        digests.append(f'{digest:016x}')
+    assert node == values['final_node'] and digests == values['digests_hex']
+print('PASS: independent arithmetic recomputation of A/B golden vectors')
+all_plan = '\n'.join(f.read_text() for f in numbered)
+expected = {
+    'two_scripts_diverge', 'dhilog_replays_20x', 'exhausted_fails_typed',
+    'unused_and_reset', 'shared_prefix_before_k', 'same_branch_repeats',
+    'frame_capture_error_before_first_frame', 'fork_starts_empty',
+    'resealed_wrong_end_diverges',
+}
+assert set(re.findall(r'linux_scripted_decisions_([a-z0-9_]+)', all_plan)) == expected
+assert 'exact seven names' not in all_plan
+assert 'Status: Ready' in numbered[0].read_text() or 'Status: Blocked' in numbered[0].read_text()
+assert 'pio_in_checked' in all_plan and 'commit_inject_in' in all_plan
+assert 'TOO_LONG=5' in all_plan and 'optional uint32 entry_index=2' in all_plan
+assert 'scripted_decision_tree_model_golden_vectors' in all_plan
+print('PASS: nine live acceptance names and cross-file API/test consistency')
+status = subprocess.check_output(['git', 'status', '--porcelain=v1', '--untracked-files=all'], cwd=repo, text=True)
+assert all(line[3:].startswith('.agents/plans/scripted-decisions/') for line in status.splitlines()), 'changes outside plan'
+assert not subprocess.check_output(['git', 'status', '--porcelain=v1'], cwd=repo / '../guest-sdk', text=True)
+subprocess.run(['git', 'diff', '--check'], cwd=repo, check=True)
+print('PASS: only plan files dirty; read-only SDK clean; git diff --check')
+confirmation = json.loads((reviews / 'focused/confirmation.json').read_text())
+assert confirmation['status'] == 'complete' and confirmation['plan_status'] == 'Ready'
+assert confirmation['retries'] == 0 and confirmation['splits'] == 1
+for part, result in confirmation['packet_parts'].items():
+    packet = (reviews / f'focused/{part}-packet.md').read_bytes()
+    assert len(packet) <= 98304 and hashlib.sha256(packet).hexdigest() == result['packet_sha256']
+    assert result['timeout_seconds'] == 1800 and result['background'] and result['polled_to_completion']
+    assert (reviews / f'focused/{part}-pass-1/prompt.md').read_bytes() == packet
+    assert set(result['seats']) == {'opus', 'sol', 'grok'}
+    for seat in result['seats'].values():
+        assert seat['status'] == 'complete' and seat['exit_code'] == 0
+        response = reviews / 'focused' / seat['response']
+        assert hashlib.sha256(response.read_bytes()).hexdigest() == seat['response_sha256']
+for reviewer, part, n in [('Opus', 'contract-worker', 7), ('Opus', 'fixture-gates', 9), ('Sol', 'fixture-gates', 2), ('Grok', 'contract-worker', 9), ('Grok', 'fixture-gates', 7)]:
+    ids = list(map(int, re.findall(r'^\| Focused ' + reviewer + ' ' + part + r' F(\d+) \|', text, re.M)))
+    assert ids == list(range(1, n + 1)), (reviewer, part)
+counts = json.loads((reviews / 'counts.json').read_text())
+assert sum(sum(values.values()) for values in counts.values()) == 66
+assert sum(values['accepted'] for values in counts.values()) == 52
+assert sum(values['partially accepted'] for values in counts.values()) == 13
+assert sum(values['rejected'] for values in counts.values()) == 1
+assert sum(values['deferred'] for values in counts.values()) == 0
+for name, expected in json.loads((plan / 'research/final-plan-inventory.json').read_text()).items():
+    assert hashlib.sha256((plan / name).read_bytes()).hexdigest() == expected, name
+for item in json.loads((reviews / 'focused/artifact-redactions.json').read_text()):
+    assert hashlib.sha256((reviews / 'focused' / item['path']).read_bytes()).hexdigest() == item['redacted_sha256']
+print('PASS: six completed timeout-1800 CLI responses, two immutable packet parts, all 66 dispositions/counts, final inventory and redaction ledger')

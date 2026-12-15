@@ -1,0 +1,38 @@
+[
+  {
+    "path": "proposals/pass-1/grok/stdout.jsonl",
+    "original_sha256": "9dc26cb015e68e5a9e9429a8dfe2386cc0b0138766b01e410e10734a237ec371",
+    "redacted_sha256": "36e5a09188e543348cc91ea9f0cb3ce51b8f5e600deb7fd0d8c2ceb10bab5aab",
+    "reason": "Omit CLI working-directory/host paths under operator clean-room rule; result text retained."
+  },
+  {
+    "path": "proposals/pass-1/opus/stdout.jsonl",
+    "original_sha256": "365526860234e4e2fcdf2954b5057fee8a6f4198ac3ecac44379b242f6eb039d",
+    "redacted_sha256": "20eb84b0603fd2e4d804e273e57f94d122bcb267de140c488f62e6137749d1c5",
+    "reason": "Omit CLI working-directory/host paths under operator clean-room rule; result text retained."
+  },
+  {
+    "path": "refinement/focused-pass-2/opus/stdout.jsonl",
+    "original_sha256": "e00d6c77a626680427af0b9dd1a3dd5e426abf492b261330b323ff33e315e004",
+    "redacted_sha256": "c92fda0729cd5e96f25d1045e6893087e5b8496e933a17335b4ff91694cd2f61",
+    "reason": "Omit CLI working-directory/host paths under operator clean-room rule; result text retained."
+  },
+  {
+    "path": "refinement/pass-1/grok/stdout.jsonl",
+    "original_sha256": "3e52fd160d348a80047884b2b313978efcd03da466c25b23353057369dfd7223",
+    "redacted_sha256": "7550a6ae7479f0fbe93f106ce2c0acbc5febd3941aebdb33c181c4206f543152",
+    "reason": "Omit CLI working-directory/host paths under operator clean-room rule; result text retained."
+  },
+  {
+    "path": "refinement/pass-1/opus/stdout.jsonl",
+    "original_sha256": "342f61563690ac4828ba5d2b4e42153c70a49f7d93c05ae44d090e81f9c45adf",
+    "redacted_sha256": "f8717d62611d14c87416744bc61af11ffb5bf7fd46bb097de3b6d794e5f7bd38",
+    "reason": "Omit CLI working-directory/host paths under operator clean-room rule; result text retained."
+  },
+  {
+    "path": "refinement/focused-pass-2/grok/stdout.jsonl",
+    "original_sha256": "4d7761527fb26f8b61e96b5b8c2df8b3eade238895e78843d38beb178e1a03fa",
+    "redacted_sha256": "6efe11b68ce8275052de71990bd55f9408a2b459ce9360d8bff7d4fe73ced9f7",
+    "reason": "Remove CLI host/workspace paths under clean-room rule; primary response and model evidence unchanged."
+  }
+]

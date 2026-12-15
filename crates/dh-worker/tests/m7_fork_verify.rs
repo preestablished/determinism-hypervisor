@@ -614,46 +614,8 @@ fn configured_m8_store_root() -> TestResult<(PathBuf, Option<tempfile::TempDir>)
     }
 }
 
-fn available_cores() -> Option<BTreeSet<u32>> {
-    let online = std::fs::read_to_string("/sys/devices/system/cpu/online").ok()?;
-    let online: BTreeSet<_> = parse_core_list(online.trim())?.into_iter().collect();
-    let allowed = std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|status| {
-            status.lines().find_map(|line| {
-                line.strip_prefix("Cpus_allowed_list:")
-                    .map(|value| value.trim().to_owned())
-            })
-        })
-        .and_then(|spec| parse_core_list(&spec))
-        .map(|cores| cores.into_iter().collect::<BTreeSet<_>>())
-        .unwrap_or_else(|| online.clone());
-    Some(online.intersection(&allowed).copied().collect())
-}
-
 fn acceptance_slot_cores() -> TestResult<Vec<u32>> {
-    if !common::kvm_available() {
-        return Err("/dev/kvm is unavailable".into());
-    }
-    let cores = configured_slot_cores();
-    if cores.len() < 2 {
-        return Err(format!(
-            "{SLOT_CORES_ENV} must provide at least two slots: one parent and one child"
-        ));
-    }
-    let available =
-        available_cores().ok_or_else(|| "could not read available CPU core set".to_owned())?;
-    let missing: Vec<_> = cores
-        .iter()
-        .copied()
-        .filter(|core| !available.contains(core))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "slot cores unavailable in this process affinity: {missing:?}"
-        ));
-    }
-    Ok(cores)
+    common::acceptance_slot_cores(configured_slot_cores(), 2)
 }
 
 fn acceptance_slot_cores_or_skip() -> Option<Vec<u32>> {
@@ -810,6 +772,7 @@ async fn run_nanokernel_child_with_events(
     let run_started = Instant::now();
     let run = match svc
         .run(Request::new(proto::RunRequest {
+            decision_script: vec![],
             lease: Some(lease.clone()),
             until: Some(proto::run_request::Until::IcountBudget(RUN_BUDGET)),
             hard_icount_cap: 0,
@@ -910,6 +873,7 @@ async fn run_linux_child(
     let run_started = Instant::now();
     let run = match svc
         .run(Request::new(proto::RunRequest {
+            decision_script: vec![],
             lease: Some(lease.clone()),
             until: Some(proto::run_request::Until::FrameBudget(
                 M9_LINUX_CHILD_FRAMES,

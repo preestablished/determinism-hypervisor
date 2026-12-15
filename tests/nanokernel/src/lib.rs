@@ -367,6 +367,11 @@ pub const DEVICE_EXERCISE_RING_DESCS: [(u32, u32); 4] = [
     (0x2_0000, 0x10_0000),
 ];
 
+/// Focused scripted query / frame / pad-gate fixture for worker service tests.
+pub fn scripted_capture_fixture_elf() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/scripted_capture_fixture.elf"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
